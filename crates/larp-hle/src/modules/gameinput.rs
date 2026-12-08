@@ -559,7 +559,14 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
     }
     let pad_pressed = pads.iter().flatten().any(PadState::pressed);
     if pad_pressed || !keys.is_empty() {
-        menu::from_pad(pad_pressed && keys.is_empty());
+        // The menu names the buttons of the device last used: the keyboard's, or the pad's
+        // (PlayStation's when the pad pressed is one, by its host slot).
+        let playstation = pads.iter().enumerate().any(|(title, pad)| {
+            pad.as_ref().is_some_and(PadState::pressed)
+                && usize::from(TITLE_HOST[title].load(Ordering::Relaxed)) < PADS
+                && host::is_playstation(usize::from(TITLE_HOST[title].load(Ordering::Relaxed)))
+        });
+        menu::from_device(pad_pressed && keys.is_empty(), playstation);
     }
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let anything = !keys.is_empty() || pad_pressed;
@@ -1727,6 +1734,11 @@ mod host {
             ACTIVITY.gone(slot);
             PS_SLOT_IDS[slot].store(id, Ordering::Relaxed);
         }
+    }
+
+    /// Whether the host's pad in `slot` is a PlayStation one (read through SDL).
+    pub(super) fn is_playstation(slot: usize) -> bool {
+        PS_SLOT_IDS.get(slot).is_some_and(|id| id.load(Ordering::Relaxed) != u64::MAX)
     }
 
     #[derive(Default)]

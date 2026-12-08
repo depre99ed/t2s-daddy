@@ -224,6 +224,9 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
             }
             let runner = Runner::now();
             let now = Instant::now();
+            if due_from_menu(now) {
+                request(false);
+            }
             if let Some(s) = state().as_mut() {
                 s.tick(now, &runner);
             }
@@ -434,6 +437,47 @@ pub(crate) fn input(whole: bool, part: bool, key: bool, keyboard: bool) -> bool 
         request(via_pad);
     }
     hide
+}
+
+/// After "Save now" in the settings menu, how long the title runs again before it is asked (the
+/// menu's pause is let go first), and how long the ask waits at most for the menu to be closed.
+const AFTER_MENU: Duration = Duration::from_millis(900);
+const MENU_ASK_LASTS: Duration = Duration::from_secs(10);
+
+/// When "Save now" was chosen in the menu, until it is asked.
+static MENU_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// "Save now" in the settings menu (which closes): the same request as the chord's, sent by the
+/// assist's thread once the menu is closed and the title has run a moment.
+pub(crate) fn request_after_menu() {
+    if takes_input() {
+        *MENU_ASKED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+    }
+}
+
+/// Whether the menu's request is due now (false while it waits, or when there is none).
+fn due_from_menu(now: Instant) -> bool {
+    let mut held = MENU_ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(at) = *held else { return false };
+    let waited = now.saturating_duration_since(at);
+    if waited >= MENU_ASK_LASTS {
+        *held = None;
+        return false;
+    }
+    if waited < AFTER_MENU || crate::settings::is_open() {
+        return false;
+    }
+    *held = None;
+    true
+}
+
+/// The time since the last save of a slot seen this run: `None` with the assist off, `Some(None)`
+/// before any.
+pub(crate) fn last_save_ago() -> Option<Option<Duration>> {
+    if !observing() {
+        return None;
+    }
+    Some(state().as_ref().and_then(|s| s.last_save).map(|at| at.elapsed()))
 }
 
 /// The player asks for a save (the chord or the key; it accepts the
@@ -805,6 +849,15 @@ impl Assist {
         };
         if wanted != self.shown {
             match &wanted {
+                // T2's Daddy's notice (Inter, the launcher's palette); the text panel without its fonts.
+                Some((text, tone)) if larp_gpu::overlay::t2::text::ready() => {
+                    let tone = match tone {
+                        Tone::Now => larp_gpu::overlay::t2::menu::Tone::Ok,
+                        Tone::Fixed | Tone::Later => larp_gpu::overlay::t2::menu::Tone::Wait,
+                        _ => larp_gpu::overlay::t2::menu::Tone::Plain,
+                    };
+                    larp_gpu::overlay::t2::notice::show(text, tone);
+                }
                 Some((text, tone)) => overlay::show_notice(notice(text, *tone)),
                 None => overlay::hide_notice(),
             }

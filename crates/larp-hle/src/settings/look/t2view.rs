@@ -1,0 +1,221 @@
+//! The menu as T2's Daddy's panel shows it (`larp_gpu::overlay::t2::menu`): the same tabs, rows
+//! and values as the other looks (`super::view`), with what each row's change does as a badge
+//! (now, next launch, fixed elsewhere), the action rows as buttons, and the buttons of the device
+//! last used at the foot.
+
+use larp_game::settings::When;
+use larp_gpu::overlay::t2::menu::{Choosing, Confirm, Control as T2Control, Device, Help, Key, KeyNames, Line as T2Line, MenuView, Row, Tone};
+
+use super::super::{State, menu};
+use super::{Control, Item, Line, rows, t, tabs};
+
+/// Shows the menu as it stands in T2's look; false if it cannot be painted.
+pub(super) fn show(s: &State) -> bool {
+    if !larp_gpu::overlay::t2::text::ready() {
+        return false;
+    }
+    larp_gpu::overlay::t2::menu::show_menu(menu_view(s));
+    true
+}
+
+/// What changing the row `item` does, as badges.
+fn badges(s: &State, item: Item) -> Vec<(String, Tone)> {
+    let now = || (t("t2.badge.now").to_owned(), Tone::Ok);
+    let next = || (t("t2.badge.next").to_owned(), Tone::Wait);
+    let fixed = |by: &str| (larp_core::i18n::format("t2.badge.fixed", &[&by]), Tone::Wait);
+    match item {
+        Item::Opt(o) => {
+            let opt = &s.opts[o];
+            match (&opt.env, opt.def.env) {
+                (Some(_), Some(var)) => vec![fixed(var)],
+                _ => match opt.when(s.live) {
+                    When::Now | When::Reset => vec![now()],
+                    When::Start(_) => vec![next()],
+                },
+            }
+        }
+        Item::Start(i) => {
+            let o = &super::super::extra::STARTS[i];
+            if super::super::extra::fixed(i) {
+                vec![fixed(o.first.unwrap_or(""))]
+            } else if matches!(o.key, "display_mode" | "graphics_preset") || o.key.starts_with("panel_") {
+                vec![now()]
+            } else {
+                vec![next()]
+            }
+        }
+        Item::Console if menu::console_fixed() => vec![fixed("--console")],
+        Item::Console | Item::Heap | Item::KeyboardDriving => vec![next()],
+        Item::Style | Item::See | Item::Text => vec![now()],
+        Item::Runner(i) => {
+            let mut b = vec![next()];
+            if super::super::runner::OPTIONS[i].experimental {
+                b.push((t("t2.badge.experimental").to_owned(), Tone::Plain));
+            }
+            b
+        }
+        Item::Export | Item::Import | Item::Restart | Item::Profile(_) | Item::SaveNow | Item::SaveLast => Vec::new(),
+    }
+}
+
+/// The help's notes without what a badge already says.
+fn notes(s: &State, item: Item, plum: &[String]) -> Vec<String> {
+    let said: Vec<String> = match item {
+        Item::Opt(o) => vec![super::super::file::when_localized(s.opts[o].when(s.live))],
+        Item::Runner(_) => vec![t("t2.badge.next").to_owned()],
+        _ => vec![t("look.console.next").to_owned()],
+    };
+    let mut out = Vec::new();
+    for note in plum {
+        let (first, second) = note.split_once('\t').unwrap_or((note.as_str(), ""));
+        for part in [first, second] {
+            let part = part.trim();
+            if !part.is_empty() && !said.iter().any(|w| w == part) {
+                out.push(part.to_owned());
+            }
+        }
+    }
+    out
+}
+
+fn menu_view(s: &State) -> MenuView {
+    let plum = super::view(s);
+    let all = tabs(s);
+    let tab = s.menu.look.tab.min(all.len() - 1);
+    let list = rows(&all[tab]);
+    let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
+    // The plum view's lines are this tab's sections, each a heading then its rows, in order.
+    let mut lines = Vec::with_capacity(plum.lines.len());
+    let mut items = list.iter();
+    let mut sections = all[tab].sections.iter();
+    let mut picked_label = String::new();
+    for (n, line) in plum.lines.iter().enumerate() {
+        match line {
+            Line::Heading(_) => {
+                let title = sections.next().map_or("", |sec| t(sec.title));
+                lines.push(T2Line::Section(title.to_owned()));
+            }
+            Line::Row { label, value, values, control, dim, pending } => {
+                let item = items.next().copied();
+                if n == plum.picked {
+                    picked_label = label.clone();
+                }
+                let (control, value, dot) = match (item, control) {
+                    (Some(Item::Profile(_)), _) if value == t("t2.profile.active") => (T2Control::Info, value.clone(), Some(Tone::Ok)),
+                    (Some(Item::Profile(_) | Item::SaveNow | Item::Export | Item::Import | Item::Restart), _) => {
+                        (T2Control::Action, value.clone(), None)
+                    }
+                    (Some(Item::SaveLast), _) => (T2Control::Info, value.clone(), None),
+                    (_, Control::Switch(on)) => (T2Control::Switch(*on), value.clone(), None),
+                    (_, Control::Choice) => (T2Control::Choice { many: values.len() > 1 && !*dim }, value.clone(), None),
+                };
+                let dot = dot.or(pending.then_some(Tone::Wait));
+                lines.push(T2Line::Row(Row { label: label.clone(), value, control, dim: *dim, dot }));
+            }
+        }
+    }
+    let item = list.get(at).copied();
+    let choosing = plum.choosing.map(|cursor| Choosing {
+        title: picked_label.clone(),
+        caption: t("t2.choose.caption").to_owned(),
+        options: plum.options.clone(),
+        cursor,
+    });
+    let help = Help {
+        title: picked_label,
+        text: plum.help_text.clone(),
+        badges: item.map(|i| badges(s, i)).unwrap_or_default(),
+        notes: item.map(|i| notes(s, i, &plum.notes)).unwrap_or_default(),
+    };
+    let note = match &s.menu.note {
+        Some(n) => Some((n.clone(), Tone::Plain)),
+        None => plum.foot_note.clone().map(|n| (n, Tone::Wait)),
+    };
+    let hints = if choosing.is_some() {
+        vec![(Key::Move, t("t2.hint.browse").to_owned()), (Key::Confirm, t("t2.hint.confirm").to_owned()), (Key::Back, t("t2.hint.cancel").to_owned())]
+    } else {
+        vec![
+            (Key::Confirm, t("t2.hint.select").to_owned()),
+            (Key::Back, t("t2.hint.close").to_owned()),
+            (Key::Reset, t("t2.hint.default").to_owned()),
+            (Key::ResetAll, t("look.foot.reset_all").to_owned()),
+        ]
+    };
+    MenuView {
+        name: larp_gpu::overlay::t2::runner_name(),
+        version: larp_gpu::overlay::t2::runner_version(),
+        fps: larp_gpu::overlay::perf::recent_fps(1).map(|f| f as f32),
+        paused: crate::modules::lifecycle::menu_pauses().then(|| t("t2.paused").to_owned()),
+        tabs: all.iter().map(|tb| t(tb.name).to_owned()).collect(),
+        tab,
+        lines,
+        picked: plum.picked,
+        help,
+        choosing,
+        hints,
+        device: match (s.menu.look.pad, s.menu.look.playstation) {
+            (false, _) => Device::Keyboard,
+            (true, false) => Device::Xbox,
+            (true, true) => Device::PlayStation,
+        },
+        keys: KeyNames {
+            enter: t("t2.key.enter").to_owned(),
+            escape: t("t2.key.escape").to_owned(),
+            space: t("t2.key.space").to_owned(),
+        },
+        note,
+        confirm: plum.ask_reset.then(|| Confirm {
+            title: t("look.reset.title").to_owned(),
+            text: t("look.reset.text").to_owned(),
+            yes: t("look.reset.yes").to_owned(),
+            no: t("look.reset.no").to_owned(),
+        }),
+        see: plum.see,
+        text_scale: plum.text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The real tabs and rows (every option of the settings file at its default), painted as a
+    /// 1920 x 1080 output shows them, in French: one picture a tab, into
+    /// `LARP_MENU_PREVIEW_DIR` (by default `apercus-menu` beside the source folder).
+    #[test]
+    #[ignore = "writes pictures; run with -- --ignored"]
+    fn render_real_menu_preview() {
+        larp_core::i18n::set_language(Some("fr"));
+        let dir = match std::env::var_os("LARP_MENU_PREVIEW_DIR") {
+            Some(d) => std::path::PathBuf::from(d),
+            None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..").join("apercus-menu"),
+        };
+        std::fs::create_dir_all(&dir).expect("the folder");
+        let scratch = std::env::temp_dir().join(format!("larp-t2-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let mut s = State {
+            path: scratch.join("settings.ini"),
+            file: super::super::super::file::File::parse(""),
+            opts: larp_game::settings::SETTINGS
+                .iter()
+                .map(|def| super::super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+                .collect(),
+            menu: super::super::super::menu::Menu::default(),
+            manager: None,
+            live: true,
+            applied: true,
+        };
+        let count = tabs(&s).len();
+        for tab in 0..count {
+            s.menu.look.tab = tab;
+            s.menu.look.row = vec![1; count];
+            s.menu.look.pad = tab % 3 != 0;
+            s.menu.look.playstation = tab % 3 == 2;
+            let v = menu_view(&s);
+            let name = v.tabs[tab].to_lowercase().replace([' ', '’', '\''], "-");
+            let rgb = larp_gpu::overlay::t2::menu_preview(&v, 1920, 1080, 1.0).expect("painted");
+            larp_gpu::overlay::t2::write_png(&dir.join(format!("onglet-{:02}-{name}.png", tab + 1)), 1920, 1080, &rgb).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+}

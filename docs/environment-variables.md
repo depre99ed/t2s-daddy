@@ -97,6 +97,17 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_EVENTS_FILE` | `<file>` | unset (no events) | JSON Lines file the save events are appended to (`session`, `save_prompt`, `save_request`, `save_committed`, `save_failed`). |
 | `LARP_SAVE_DEBUG` | `0`, `1` | `0` | Logs every change of the state read, every proposal and request, at info. |
 
+### T2's Daddy's menu and panels (the launcher's contract: `outils-dev\contrat-menu.md`)
+| Variable | Values | Default | Description |
+|---|---|---|---|
+| `LARP_LAUNCHER_INI` | `<file>` | unset (no runner options) | The launcher's `launcher.ini`: the `F10` menu shows the runner's `LARP_*` switches (its *Runner options* tab and the saves' options) and writes a change there for the next launch (the key's line replaced or added, removed for the default, every other line kept, written beside then put in place). |
+| `LARP_PROFILES_FILE` | `<file>` | unset (no profiles) | JSON of one-click profiles (`{"version":1,"profils":[{"id","nom","reglages":{"<settings.ini key>":"<value>"}}]}`): the *Profiles* tab applies one at once, each key as its own row would. |
+| `LARP_RUNNER_NAME` | text | `T2's Daddy` | The name at the head of the menu. |
+| `LARP_RUNNER_VERSION` | text | the build's line | The version beside it. |
+| `LARP_MENU_PAUSE` | `0`, `1` | `1` | The title is paused (constrained, as under a console's guide) while the `F10` menu is open, and runs again when it closes; `0` leaves it running. |
+| `LARP_REDUCED_MOTION` | `0`, `1` | Windows' *Animation effects* | `1`: the menu's panel appears and goes without sliding. |
+| `LARP_PANEL_LOOK` | `larp` | T2's Daddy's | `larp`: the `F9` strip keeps LarpCity's own drawing. |
+
 ### Mods, AMD Workarounds, Performance & Diagnostics
 | Variable | Values | Default | Description |
 |---|---|---|---|

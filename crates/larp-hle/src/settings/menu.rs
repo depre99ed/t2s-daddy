@@ -38,6 +38,21 @@ pub fn from_pad(pad: bool) {
     }
 }
 
+/// The device of the last press: a pad (a PlayStation one or not) or the keyboard. The menu's foot
+/// names that device's buttons, and is shown again when it changes.
+pub fn from_device(pad: bool, playstation: bool) {
+    if let Some(s) = state().as_mut() {
+        let changed = s.menu.look.pad != pad || (pad && s.menu.look.playstation != playstation);
+        s.menu.look.pad = pad;
+        if pad {
+            s.menu.look.playstation = playstation;
+        }
+        if changed && s.menu.open && style(s) == Style::T2 {
+            show(s);
+        }
+    }
+}
+
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 /// A direction held repeats after this, then this often.
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
@@ -136,6 +151,13 @@ pub(super) struct Menu {
     values: Option<std::collections::BTreeMap<String, String>>,
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
+    /// The title's frame rate over the seconds before the menu opened, and whether a change made
+    /// while it was open took effect at once: after it closes, the rate is measured again and the
+    /// difference shown ([`super::effect`]).
+    fps_before: Option<f64>,
+    fps_changed: bool,
+    /// The frame line's second the panel was last shown for (its frame rate is drawn again each).
+    shown_second: u64,
 }
 
 /// The menu's own file as it stands: read once, then as changed.
@@ -165,9 +187,41 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// Whether the classic panel is shown: it is unless the menu file asks for the new look.
+/// The menu's looks: T2's Daddy's panel (the default), LarpCity's full-screen plum one, and the
+/// classic text panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Style {
+    T2 = 0,
+    Plum = 1,
+    Classic = 2,
+}
+
+/// The looks in the order the menu's row goes through them.
+pub(super) const STYLES: [Style; 3] = [Style::T2, Style::Plum, Style::Classic];
+
+/// The look kept in the menu's file (`style`): `classic`, `plum`, else T2's (also for LarpCity's
+/// `new`, which named the plum look the menu opened in before).
+pub(super) fn style(s: &State) -> Style {
+    match value(s, "style").as_deref() {
+        Some("classic") => Style::Classic,
+        Some("plum") => Style::Plum,
+        _ => Style::T2,
+    }
+}
+
+/// The look `to`, kept in the menu's file.
+pub(super) fn set_style(s: &mut State, to: Style) {
+    let word = match to {
+        Style::T2 => None,
+        Style::Plum => Some("plum"),
+        Style::Classic => Some("classic"),
+    };
+    set_value(s, "style", word);
+}
+
+/// Whether the classic panel is shown.
 pub(super) fn classic(s: &State) -> bool {
-    value(s, "style").as_deref() != Some("new")
+    style(s) == Style::Classic
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -206,10 +260,10 @@ pub(super) fn switch_console(s: &mut State) {
     println!("settings       menu: console at the next start -> {}", if to { "Series S" } else { "Series X" });
 }
 
-/// The other style, kept in its file.
+/// From the classic panel to T2's look, from any other to the classic panel; kept in its file.
 pub(super) fn switch_style(s: &mut State) {
-    let to = !classic(s);
-    set_value(s, "style", Some(if to { "classic" } else { "new" }));
+    let to = if classic(s) { Style::T2 } else { Style::Classic };
+    set_style(s, to);
 }
 
 /// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
@@ -422,6 +476,10 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             close(s);
         } else {
+            // The rate before the menu (and the pause) is what a change made in it is weighed against.
+            super::effect::cancel();
+            s.menu.fps_before = larp_gpu::overlay::perf::recent_fps(3);
+            s.menu.fps_changed = false;
             s.menu.open = true;
             super::set_menu_open(true);
             s.menu.swallow = false;
@@ -459,6 +517,10 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             show(s);
         }
+    } else if style(s) == Style::T2 && larp_gpu::overlay::perf::seconds_counted() != s.menu.shown_second {
+        // T2's head shows the frame rate: drawn again each second (on the panel's own thread).
+        s.menu.shown_second = larp_gpu::overlay::perf::seconds_counted();
+        show(s);
     }
     true
 }
@@ -476,7 +538,14 @@ pub(super) fn close(s: &mut State) {
     s.menu.note = None;
     s.menu.swallow = true;
     s.menu.swallow_until = Some(Instant::now() + SWALLOW_AT_MOST);
-    overlay::hide();
+    super::look::hide();
+    // A change that took effect at once: its frame rate, a few seconds after the game runs again.
+    if s.menu.fps_changed
+        && let Some(before) = s.menu.fps_before
+    {
+        super::effect::schedule(before);
+    }
+    s.menu.fps_changed = false;
 }
 
 /// How long, at most, the title gets nothing after the menu closed ([`Menu::swallow`]).
@@ -815,6 +884,9 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
+    if matches!(s.opts[o].when(s.live), When::Now | When::Reset) {
+        s.menu.fps_changed = true;
+    }
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
@@ -1167,6 +1239,8 @@ fn show(s: &State) {
     if !classic(s) && super::look::show(s) {
         return;
     }
+    // (Nothing T2's painting thread still has under way shows over the classic panel.)
+    larp_gpu::overlay::t2::menu::forget_menu();
     show_classic(s);
 }
 

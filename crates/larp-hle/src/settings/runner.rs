@@ -1,0 +1,457 @@
+//! The runner's own switches (`LARP_*`, read at the start only) in the menu, as the launcher shows
+//! them: one table ([`OPTIONS`], the copy of the launcher's `fiches\t2.json`: same keys, values and
+//! texts, French and English), each read from the environment this run had and from the launcher's
+//! `launcher.ini` (`LARP_LAUNCHER_INI`), and written back there for the next launch, as the
+//! launcher's contract (`outils-dev\contrat-menu.md`) says: the key's line replaced, or added at
+//! the end; the default removes it; every other line kept; written beside then put in place; no
+//! byte order mark added.
+//!
+//! Without `LARP_LAUNCHER_INI` the menu has none of these rows (the contract's "as before").
+
+use std::path::{Path, PathBuf};
+
+/// Where an option is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Category {
+    Image,
+    Performance,
+    Stability,
+    Saves,
+    Advanced,
+}
+
+impl Category {
+    /// The section's title, a message key.
+    pub(super) fn title(self) -> &'static str {
+        match self {
+            Category::Image => "t2.section.image",
+            Category::Performance => "t2.section.performance",
+            Category::Stability => "t2.section.stability",
+            Category::Saves => "t2.section.saves",
+            Category::Advanced => "t2.section.advanced",
+        }
+    }
+}
+
+/// One switch: its variable, where it shows, its name and what it does (French, English), and
+/// its values as written (`""`, the first, is the default: no line) with their names.
+pub(super) struct RunnerOption {
+    pub key: &'static str,
+    pub category: Category,
+    pub experimental: bool,
+    pub name: (&'static str, &'static str),
+    pub about: (&'static str, &'static str),
+    pub values: &'static [(&'static str, &'static str, &'static str)],
+}
+
+const NO_YES: &[(&str, &str, &str)] = &[("", "Par défaut (non)", "Default (no)"), ("1", "Oui", "Yes")];
+const RUNNERS: &[(&str, &str, &str)] =
+    &[("", "Par défaut (celui du runner)", "Default (the runner's)"), ("1", "Oui", "Yes"), ("0", "Non", "No")];
+const TO_CONFIRM: (&str, &str) = (
+    "Optimisation de shaders en cours d'ajout au runner. Nom et valeurs à confirmer : sans effet tant que le runner ne les lit pas.",
+    "Shader optimisation being added to the runner. Name and values to be confirmed: no effect until the runner reads them.",
+);
+
+/// Every switch, in the launcher's order (`fiches\t2.json`).
+pub(super) const OPTIONS: &[RunnerOption] = &[
+    RunnerOption {
+        key: "LARP_DLSS_PRESET",
+        category: Category::Image,
+        experimental: false,
+        name: ("Modèle DLSS", "DLSS model"),
+        about: (
+            "Modèle d'IA qui agrandit l'image (DLSS, NVIDIA). M par défaut ; K et J sont plus légers pour la carte ; L vise Ultra performance. Sans effet sans DLSS.",
+            "AI model that upscales the image (DLSS, NVIDIA). M by default; K and J are lighter on the card; L aims at Ultra Performance. No effect without DLSS.",
+        ),
+        values: &[("", "Par défaut (M)", "Default (M)"), ("J", "J", "J"), ("K", "K", "K"), ("L", "L", "L"), ("M", "M", "M")],
+    },
+    RunnerOption {
+        key: "LARP_SHARPENING",
+        category: Category::Image,
+        experimental: false,
+        name: ("Netteté de l'image agrandie", "Sharpening of the upscaled image"),
+        about: (
+            "Accentue l'image après l'agrandissement (FSR ou DLSS). Trop fort, il crée des halos sur les contours. Sans effet avec l'upscaler du jeu.",
+            "Sharpens the picture after upscaling (FSR or DLSS). Too strong and edges get halos. No effect with the game's own upscaler.",
+        ),
+        values: &[
+            ("", "Par défaut (aucune)", "Default (none)"),
+            ("0.25", "Légère (0,25)", "Light (0.25)"),
+            ("0.5", "Moyenne (0,5)", "Medium (0.5)"),
+            ("0.75", "Forte (0,75)", "Strong (0.75)"),
+            ("1", "Maximale (1)", "Maximum (1)"),
+        ],
+    },
+    RunnerOption {
+        key: "LARP_NO_TEARING",
+        category: Category::Image,
+        experimental: false,
+        name: ("Anti-pulsation de l'image", "Anti-pulse picture"),
+        about: (
+            "Corrige une pulsation de luminosité vue sur certains écrans. Coût : plus de FreeSync ou G-SYNC, et jusqu'à une image de délai en plus.",
+            "Fixes a brightness pulse seen on some screens. Cost: no more FreeSync or G-SYNC, and up to one more frame of delay.",
+        ),
+        values: NO_YES,
+    },
+    RunnerOption {
+        key: "LARP_DLSSG_MVEC_SCALE",
+        category: Category::Image,
+        experimental: true,
+        name: ("Vecteurs de mouvement (génération d'images DLSS)", "Motion vectors (DLSS frame generation)"),
+        about: (
+            "Essai : donne à DLSS les vecteurs de mouvement en échelle normalisée. Pas encore comparé en jeu : à tester avec la génération d'images active.",
+            "Experiment: gives DLSS the motion vectors in normalised scale. Not yet compared in game: try it with frame generation on.",
+        ),
+        values: &[("", "Par défaut (pixels)", "Default (pixels)"), ("normalized", "Normalisée", "Normalised")],
+    },
+    RunnerOption {
+        key: "LARP_BARRIERS",
+        category: Category::Performance,
+        experimental: true,
+        name: ("Barrières de la carte graphique", "Graphics card barriers"),
+        about: (
+            "Retire des attentes inutiles entre étapes de la carte, pour gagner des images par seconde. Non validé : si l'image se corrompt ou que le jeu plante, remets sur Non.",
+            "Removes needless waits between the card's stages, to gain frames per second. Not validated: if the picture corrupts or the game crashes, set it back to No.",
+        ),
+        values: &[
+            ("", "Par défaut (non)", "Default (no)"),
+            ("dedup", "Doublons seulement", "Duplicates only"),
+            ("targeted", "Ciblé", "Targeted"),
+            ("all", "Toutes", "All"),
+        ],
+    },
+    RunnerOption {
+        key: "LARP_RECORD_PRIORITY",
+        category: Category::Performance,
+        experimental: false,
+        name: ("Priorité des fils de préparation", "Priority of the preparation threads"),
+        about: (
+            "Monte la priorité des fils qui préparent les commandes graphiques. Utile seulement quand le processeur limite les images par seconde ; peut gêner le reste du PC.",
+            "Raises the priority of the threads that prepare graphics commands. Only useful when the processor limits the frame rate; can slow the rest of the PC.",
+        ),
+        values: &[("", "Par défaut (non)", "Default (no)"), ("above", "Au-dessus de la normale", "Above normal"), ("1", "Haute", "High")],
+    },
+    RunnerOption {
+        key: "LARP_REFLEX_SLEEP",
+        category: Category::Performance,
+        experimental: false,
+        name: ("Attente Reflex avant chaque image", "Reflex wait before each frame"),
+        about: (
+            "Oui par défaut : réduit le délai manette-écran. Non peut donner un peu plus de débit, mais jusqu'à une image de délai en plus. Non testé sous Windows.",
+            "Yes by default: cuts controller-to-screen delay. No can give a little more throughput, but up to one more frame of delay. Untested on Windows.",
+        ),
+        values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
+    },
+    RunnerOption {
+        key: "LARP_W32_BARRIER_OPT",
+        category: Category::Performance,
+        experimental: true,
+        name: ("Shaders : barrières à 32 fils", "Shaders: 32-thread barriers"),
+        about: TO_CONFIRM,
+        values: RUNNERS,
+    },
+    RunnerOption {
+        key: "LARP_SHADER_NV_WAVE64",
+        category: Category::Performance,
+        experimental: true,
+        name: ("Shaders NVIDIA : groupes de 64", "NVIDIA shaders: groups of 64"),
+        about: TO_CONFIRM,
+        values: RUNNERS,
+    },
+    RunnerOption {
+        key: "LARP_ROOT_CONSTANTS",
+        category: Category::Performance,
+        experimental: true,
+        name: ("Shaders : constantes racines (#3458)", "Shaders: root constants (#3458)"),
+        about: (
+            "Interrupteur du correctif #3458, en cours d'ajout au runner. Nom et valeurs à confirmer : sans effet tant que le runner ne les lit pas.",
+            "Switch for the #3458 fix, being added to the runner. Name and values to be confirmed: no effect until the runner reads them.",
+        ),
+        values: RUNNERS,
+    },
+    RunnerOption {
+        key: "LARP_ALLOCATOR_LIFE",
+        category: Category::Stability,
+        experimental: false,
+        name: ("Recyclage de la mémoire des commandes", "Recycling of command memory"),
+        about: (
+            "Stoppe la mémoire graphique qui gonfle au fil d'une longue partie (+0,8 Go par 15 min sans, stable avec). Effet mesuré sur AMD sous Linux seulement.",
+            "Stops graphics memory from creeping up over a long session (+0.8 GB per 15 min without, flat with). Measured on AMD under Linux only.",
+        ),
+        values: &[("", "Par défaut (non)", "Default (no)"), ("256", "Oui (256)", "Yes (256)")],
+    },
+    RunnerOption {
+        key: "LARP_SAVE_ASSIST",
+        category: Category::Saves,
+        experimental: false,
+        name: ("Assistant de sauvegarde", "Save assistant"),
+        about: (
+            "Un combo manette (LB + RB + croix bas, 1 s) ou une touche demande une sauvegarde au jeu, qui t'en propose une si tu n'en as pas fait depuis un moment.",
+            "A controller chord (LB + RB + D-pad down, 1 s) or a key asks the game to save, and it offers one if you haven't saved in a while.",
+        ),
+        values: &[("", "Par défaut (non)", "Default (no)"), ("1", "Activé", "On"), ("observe", "Observer seulement", "Observe only")],
+    },
+    RunnerOption {
+        key: "LARP_SAVE_PROMPT_MIN",
+        category: Category::Saves,
+        experimental: false,
+        name: ("Proposition de sauvegarde", "Save proposal"),
+        about: (
+            "Minutes sans sauvegarde avant que le jeu en propose une. Sans effet si l'assistant est désactivé.",
+            "Minutes without a save before the game offers one. No effect if the assistant is off.",
+        ),
+        values: &[
+            ("", "Par défaut (15 min)", "Default (15 min)"),
+            ("0", "Jamais", "Never"),
+            ("5", "5 min", "5 min"),
+            ("10", "10 min", "10 min"),
+            ("20", "20 min", "20 min"),
+            ("30", "30 min", "30 min"),
+            ("60", "60 min", "60 min"),
+        ],
+    },
+    RunnerOption {
+        key: "LARP_SAVE_KEY",
+        category: Category::Saves,
+        experimental: false,
+        name: ("Touche de sauvegarde", "Save key"),
+        about: (
+            "Équivalent clavier du combo manette. F5 à F10 sont déjà pris par le jeu : le runner retombe alors sur F11.",
+            "Keyboard equivalent of the controller chord. F5 to F10 are already used by the game: the runner then falls back to F11.",
+        ),
+        values: &[("", "Par défaut (F11)", "Default (F11)"), ("F12", "F12", "F12"), ("none", "Aucune", "None")],
+    },
+    RunnerOption {
+        key: "LARP_CARD_TIMES",
+        category: Category::Advanced,
+        experimental: false,
+        name: ("Temps de chaque passe graphique", "Time of each graphics pass"),
+        about: (
+            "Écrit dans le journal le temps de la carte pour chaque passe graphique. Pour diagnostiquer un ralentissement ; peut coûter un peu de performance.",
+            "Writes the card's time for each graphics pass to the log. For diagnosing a slowdown; may cost a little performance.",
+        ),
+        values: NO_YES,
+    },
+];
+
+/// Whether the menu shows French texts (the launcher's two languages: French, else English).
+fn french() -> bool {
+    larp_core::i18n::language() == "fr"
+}
+
+impl RunnerOption {
+    pub(super) fn label(&self) -> &'static str {
+        if french() { self.name.0 } else { self.name.1 }
+    }
+
+    pub(super) fn help(&self) -> &'static str {
+        if french() { self.about.0 } else { self.about.1 }
+    }
+
+    pub(super) fn value_name(&self, i: usize) -> &'static str {
+        let v = &self.values[i.min(self.values.len() - 1)];
+        if french() { v.1 } else { v.2 }
+    }
+
+    /// The index of `text` among the values (any case; an absent or empty one is the default).
+    fn index_of(&self, text: Option<&str>) -> Option<usize> {
+        let text = text.map(str::trim).unwrap_or("");
+        self.values.iter().position(|v| v.0.eq_ignore_ascii_case(text))
+    }
+}
+
+/// The launcher's file, when the launcher gave it.
+pub(super) fn ini_path() -> Option<PathBuf> {
+    std::env::var_os("LARP_LAUNCHER_INI").filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
+/// Whether the runner's options show (`LARP_LAUNCHER_INI` given).
+pub(super) fn available() -> bool {
+    ini_path().is_some()
+}
+
+/// An option's value this run (the environment's): its index, or its text when it is none of
+/// the values.
+pub(super) fn running(i: usize) -> Result<usize, String> {
+    let o = &OPTIONS[i];
+    let v = std::env::var(o.key).ok();
+    o.index_of(v.as_deref()).ok_or_else(|| v.unwrap_or_default())
+}
+
+/// An option's value for the next launch (the file's), as [`running`] gives it.
+pub(super) fn wanted(i: usize) -> Result<usize, String> {
+    let o = &OPTIONS[i];
+    let v = ini_path().and_then(|p| read_value(&p, o.key));
+    o.index_of(v.as_deref()).ok_or_else(|| v.unwrap_or_default())
+}
+
+/// The text of a file read as the launcher reads it: UTF-8, its byte order mark set aside.
+fn read_text(path: &Path) -> std::io::Result<(String, bool)> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((String::new(), false)),
+        Err(e) => return Err(e),
+    };
+    let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let body = if bom { &bytes[3..] } else { &bytes[..] };
+    Ok((String::from_utf8_lossy(body).into_owned(), bom))
+}
+
+/// The key a `key = value` line sets (none for a comment, a section or another line).
+fn key_of(line: &str) -> Option<&str> {
+    let t = line.trim_start();
+    if t.starts_with([';', '#', '[']) {
+        return None;
+    }
+    let (k, _) = t.split_once('=')?;
+    let k = k.trim();
+    (!k.is_empty()).then_some(k)
+}
+
+/// The value of `key` in the file at `path` as the launcher reads it: the first line that sets
+/// it (any case), up to a `;` or `#`.
+pub(super) fn read_value(path: &Path, key: &str) -> Option<String> {
+    let (text, _) = read_text(path).ok()?;
+    value_in(&text, key)
+}
+
+fn value_in(text: &str, key: &str) -> Option<String> {
+    text.lines().find(|l| key_of(l).is_some_and(|k| k.eq_ignore_ascii_case(key))).map(|l| {
+        let v = l.split_once('=').map_or("", |(_, v)| v);
+        v.split([';', '#']).next().unwrap_or("").trim().to_owned()
+    })
+}
+
+/// `text` with `key` set to `value` (`""`: its lines removed), as the launcher writes it: the
+/// first line's value replaced after its `key =`, or a line added at the end in the file's own
+/// spacing; its line ends kept.
+fn with_value(text: &str, key: &str, value: &str) -> String {
+    let end = if text.contains("\r\n") || !text.contains('\n') { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = text.replace("\r\n", "\n").split('\n').map(str::to_owned).collect();
+    if lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let sets = |l: &str| key_of(l).is_some_and(|k| k.eq_ignore_ascii_case(key));
+    if value.is_empty() {
+        lines.retain(|l| !sets(l));
+    } else if let Some(at) = lines.iter().position(|l| sets(l)) {
+        let line = &lines[at];
+        let eq = line.find('=').unwrap_or(line.len());
+        let after = &line[eq + 1..];
+        let spaces = after.len() - after.trim_start().len();
+        lines[at] = format!("{}{}", &line[..eq + 1 + spaces], value);
+    } else {
+        let tight = lines.iter().any(|l| key_of(l).is_some() && !l.contains(" = ") && l.contains('='))
+            && !lines.iter().any(|l| key_of(l).is_some() && l.contains(" = "));
+        lines.push(if tight { format!("{key}={value}") } else { format!("{key} = {value}") });
+    }
+    if lines.is_empty() { String::new() } else { lines.join(end) + end }
+}
+
+/// Sets `key` to `value` in the file at `path` (`""`: removed), atomically.
+pub(super) fn write_value(path: &Path, key: &str, value: &str) -> std::io::Result<()> {
+    let (text, bom) = read_text(path)?;
+    let mut out = Vec::new();
+    if bom {
+        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    out.extend_from_slice(with_value(&text, key, value).as_bytes());
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp-larp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, &out)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Option `i` given its value `to` for the next launch; what to tell the player.
+pub(super) fn set(i: usize, to: usize) -> String {
+    let o = &OPTIONS[i];
+    let Some(path) = ini_path() else {
+        return larp_core::i18n::format("t2.runner.failed", &[&"LARP_LAUNCHER_INI"]);
+    };
+    let value = o.values[to.min(o.values.len() - 1)].0;
+    match write_value(&path, o.key, value) {
+        Ok(()) => {
+            println!("settings       menu: {} = {} in {} (next launch)", o.key, if value.is_empty() { "(default)" } else { value }, path.display());
+            if value.is_empty() {
+                larp_core::i18n::format("t2.runner.removed", &[&o.key])
+            } else {
+                larp_core::i18n::format("t2.runner.written", &[&o.key, &value])
+            }
+        }
+        Err(e) => {
+            tracing::warn!(path = %path.display(), %e, "settings menu: launcher.ini not written");
+            larp_core::i18n::format("t2.runner.failed", &[&e])
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_replaces_the_keys_line_and_keeps_the_rest() {
+        let text = "; mine\r\nlarp_barriers = dedup ; test\r\n[x]\r\ncompile_threads = 8\r\n";
+        assert_eq!(
+            with_value(text, "LARP_BARRIERS", "all"),
+            "; mine\r\nlarp_barriers = all\r\n[x]\r\ncompile_threads = 8\r\n"
+        );
+    }
+
+    #[test]
+    fn a_new_key_goes_at_the_end_in_the_files_spacing() {
+        assert_eq!(with_value("a = 1\n", "LARP_NO_TEARING", "1"), "a = 1\nLARP_NO_TEARING = 1\n");
+        assert_eq!(with_value("a=1\r\n", "LARP_NO_TEARING", "1"), "a=1\r\nLARP_NO_TEARING=1\r\n");
+        assert_eq!(with_value("", "LARP_NO_TEARING", "1"), "LARP_NO_TEARING = 1\r\n");
+    }
+
+    #[test]
+    fn the_default_removes_every_line_of_the_key() {
+        let text = "LARP_SAVE_KEY = F12\nother = 2\nlarp_save_key=none\n";
+        assert_eq!(with_value(text, "LARP_SAVE_KEY", ""), "other = 2\n");
+        // A commented line is not the key's.
+        assert_eq!(with_value("; LARP_SAVE_KEY = F12\n", "LARP_SAVE_KEY", ""), "; LARP_SAVE_KEY = F12\n");
+    }
+
+    #[test]
+    fn the_first_line_is_read_without_its_comment() {
+        let text = "# LARP_DLSS_PRESET = J\nlarp_dlss_preset = K # lighter\nLARP_DLSS_PRESET = L\n";
+        assert_eq!(value_in(text, "LARP_DLSS_PRESET").as_deref(), Some("K"));
+        assert_eq!(value_in(text, "LARP_BARRIERS"), None);
+    }
+
+    #[test]
+    fn writing_is_atomic_and_keeps_a_byte_order_mark_without_adding_one() {
+        let dir = std::env::temp_dir().join(format!("larp-runner-ini-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let with_bom = dir.join("bom.ini");
+        std::fs::write(&with_bom, b"\xEF\xBB\xBFa = 1\r\n").unwrap();
+        write_value(&with_bom, "LARP_ALLOCATOR_LIFE", "256").unwrap();
+        let plain = dir.join("plain.ini");
+        write_value(&plain, "LARP_ALLOCATOR_LIFE", "256").unwrap();
+        let (a, b) = (std::fs::read(&with_bom).unwrap(), std::fs::read(&plain).unwrap());
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(a, b"\xEF\xBB\xBFa = 1\r\nLARP_ALLOCATOR_LIFE = 256\r\n");
+        assert_eq!(b, b"LARP_ALLOCATOR_LIFE = 256\r\n");
+        assert_eq!(leftovers, 2, "no temporary file left");
+    }
+
+    #[test]
+    fn every_option_has_the_default_first_and_distinct_values() {
+        for o in OPTIONS {
+            assert_eq!(o.values[0].0, "", "{}", o.key);
+            assert!(o.key.starts_with("LARP_"));
+            for (n, v) in o.values.iter().enumerate() {
+                assert!(o.values[..n].iter().all(|w| !w.0.eq_ignore_ascii_case(v.0)), "{}: {} twice", o.key, v.0);
+            }
+        }
+        let keys: Vec<&str> = OPTIONS.iter().map(|o| o.key).collect();
+        for (n, k) in keys.iter().enumerate() {
+            assert!(!keys[..n].contains(k), "{k} twice");
+        }
+    }
+}

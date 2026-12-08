@@ -18,10 +18,13 @@
 //! boundary before it makes the renderer's resources again
 //! (`larp_game::settings::When::Reset`).
 
+mod effect;
 mod extra;
 mod file;
 mod look;
 mod menu;
+mod profiles;
+mod runner;
 mod share;
 
 use std::path::{Path, PathBuf};
@@ -32,8 +35,8 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input,
-    input_with_keys, is_open,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_device, from_pad,
+    input, input_with_keys, is_open,
 };
 
 /// An option's value: one of its choices, or `None`, the title's own (the

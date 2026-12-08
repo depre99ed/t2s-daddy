@@ -11,6 +11,13 @@
 //! is that of a 1920 x 1080 reference, scaled and kept in a 16:9 area in
 //! the middle. M switches to the classic panel; if the picture cannot be
 //! painted the classic panel is shown instead.
+//!
+//! T2's Daddy's own look (the default, [`t2view`]) shows the same tabs and
+//! rows as a panel on the right (`larp_gpu::overlay::t2::menu`), with the
+//! runner's additions: one-click profiles (`super::profiles`), the saves
+//! (`crate::save_assist`) and the runner's options (`super::runner`).
+
+mod t2view;
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -36,6 +43,8 @@ pub(super) struct Place {
     pub(super) choosing: Option<usize>,
     /// The last input came from a pad: its buttons are shown at the foot.
     pub(super) pad: bool,
+    /// That pad is a PlayStation one.
+    pub(super) playstation: bool,
 }
 
 /// A row of a tab: an option (an index into the state's) or the menu's style.
@@ -59,6 +68,14 @@ pub(super) enum Item {
     Restart,
     /// Keyboard driving (takes effect after a restart).
     KeyboardDriving,
+    /// One of the launcher's profiles (`super::profiles`), applied in one press.
+    Profile(usize),
+    /// Asks the title to save once the menu is closed (`crate::save_assist`).
+    SaveNow,
+    /// The time since the last save seen.
+    SaveLast,
+    /// One of the runner's options (`super::runner::OPTIONS`), for the next launch.
+    Runner(usize),
 }
 
 struct Section {
@@ -207,6 +224,42 @@ fn tabs(s: &State) -> Vec<Tab> {
         .map(Item::Opt)
         .collect();
     tabs[0].sections.push(Section { title: "look.section.other", items: other });
+    // The runner's own tabs: the saves (with the save assist, or the launcher's file to turn it
+    // on), its options (with the launcher's file), before the untested ones; the profiles first.
+    let runner = super::runner::available();
+    let of = |c: super::runner::Category| -> Vec<Item> {
+        if !runner {
+            return Vec::new();
+        }
+        (0..super::runner::OPTIONS.len()).filter(|&i| super::runner::OPTIONS[i].category == c).map(Item::Runner).collect()
+    };
+    if crate::save_assist::observing() || runner {
+        use super::runner::Category;
+        tabs.push(Tab {
+            name: "t2.tab.saves",
+            sections: vec![
+                Section { title: "t2.section.now", items: vec![Item::SaveNow, Item::SaveLast] },
+                Section { title: Category::Saves.title(), items: of(Category::Saves) },
+            ],
+        });
+    }
+    if runner {
+        use super::runner::Category;
+        tabs.push(Tab {
+            name: "t2.tab.runner",
+            sections: [Category::Image, Category::Performance, Category::Stability, Category::Advanced]
+                .into_iter()
+                .map(|c| Section { title: c.title(), items: of(c) })
+                .collect(),
+        });
+    }
+    let profiles = super::profiles::with(|list| list.len());
+    if profiles > 0 {
+        tabs.insert(
+            0,
+            Tab { name: "t2.tab.profiles", sections: vec![Section { title: "t2.section.profiles", items: (0..profiles).map(Item::Profile).collect() }] },
+        );
+    }
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
         if opt.def.page == Page::Untested {
@@ -237,7 +290,8 @@ fn t(key: &str) -> &str {
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
         Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
-        Item::Style => Some((2, usize::from(menu::classic(s)))),
+        Item::Style => Some((menu::STYLES.len(), menu::style(s) as usize)),
+        Item::Runner(i) => Some((super::runner::OPTIONS[i].values.len(), super::runner::wanted(i).unwrap_or(0))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
             let now = super::extra::asked().or(super::extra::heap().flatten());
@@ -260,8 +314,14 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::Style => {
-            if (to == 1) != menu::classic(s) {
-                menu::switch_style(s);
+            let to = menu::STYLES[to.min(menu::STYLES.len() - 1)];
+            if to != menu::style(s) {
+                menu::set_style(s, to);
+            }
+        }
+        Item::Runner(i) => {
+            if super::runner::wanted(i) != Ok(to) {
+                s.menu.note = Some(super::runner::set(i, to));
             }
         }
         Item::Text => menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0)),
@@ -284,7 +344,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Export | Item::Import => {}
+        Item::Restart | Item::Export | Item::Import | Item::Profile(_) | Item::SaveNow | Item::SaveLast => {}
     }
 }
 
@@ -307,6 +367,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     && s.opts[o].env.is_none()
                 {
                     menu::change(s, o, None);
+                }
+                if let Item::Runner(i) = *item
+                    && super::runner::wanted(i) != Ok(0)
+                {
+                    s.menu.note = Some(super::runner::set(i, 0));
                 }
             }
             s.menu.look.ask_reset = false;
@@ -371,8 +436,36 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
             }
             Some(Item::Style) => {
-                if act & RESET == 0 || menu::classic(s) {
-                    menu::switch_style(s);
+                let n = menu::STYLES.len();
+                let now = menu::style(s) as usize;
+                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                if to != now {
+                    menu::set_style(s, menu::STYLES[to]);
+                }
+            }
+            Some(&Item::Profile(i)) => {
+                if act & (CONFIRM | RIGHT) != 0 {
+                    s.menu.note = Some(super::profiles::apply(s, i));
+                }
+            }
+            Some(Item::SaveNow) => {
+                if act & CONFIRM != 0 {
+                    if crate::save_assist::takes_input() {
+                        // Asked once the menu is closed and the title runs again.
+                        crate::save_assist::request_after_menu();
+                        menu::close(s);
+                    } else {
+                        s.menu.note = Some(t("t2.save.now.off").to_owned());
+                    }
+                }
+            }
+            Some(Item::SaveLast) => {}
+            Some(&Item::Runner(i)) => {
+                let n = super::runner::OPTIONS[i].values.len();
+                let now = super::runner::wanted(i).unwrap_or(0);
+                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                if to != now || super::runner::wanted(i).is_err() {
+                    s.menu.note = Some(super::runner::set(i, to));
                 }
             }
             Some(Item::Text) => {
@@ -547,7 +640,7 @@ fn view(s: &State) -> View {
     let tab = s.menu.look.tab.min(tabs.len() - 1);
     let list = rows(&tabs[tab]);
     let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
-    let style_words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
+    let style_words = [t("t2.style.t2").to_owned(), t("t2.style.larp").to_owned(), t("look.menu_style.classic").to_owned()];
     let console_words = [console_name(false).to_owned(), console_name(true).to_owned()];
     let mut lines = Vec::new();
     let mut picked = 0;
@@ -563,12 +656,49 @@ fn view(s: &State) -> View {
             lines.push(match *item {
                 Item::Style => Line::Row {
                     label: t("look.menu_style.label").to_owned(),
-                    value: style_words[usize::from(menu::classic(s))].clone(),
+                    value: style_words[menu::style(s) as usize].clone(),
                     values: style_words.to_vec(),
                     control: Control::Choice,
                     dim: false,
                     pending: false,
                 },
+                Item::Profile(i) => {
+                    let (name, on) = super::profiles::with(|list| {
+                        list.get(i).map(|p| (p.name.clone(), super::profiles::active(s, p))).unwrap_or_default()
+                    });
+                    let value = t(if on { "t2.profile.active" } else { "t2.profile.apply" }).to_owned();
+                    Line::Row { label: name, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
+                }
+                Item::SaveNow => Line::Row {
+                    label: t("t2.save.now.label").to_owned(),
+                    value: t("t2.save.now.value").to_owned(),
+                    values: vec![t("t2.save.now.value").to_owned()],
+                    control: Control::Choice,
+                    dim: !crate::save_assist::takes_input(),
+                    pending: false,
+                },
+                Item::SaveLast => {
+                    let value = last_save_text();
+                    Line::Row { label: t("t2.save.last.label").to_owned(), values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
+                }
+                Item::Runner(i) => {
+                    let o = &super::runner::OPTIONS[i];
+                    let values: Vec<String> = (0..o.values.len()).map(|j| o.value_name(j).to_owned()).collect();
+                    let wanted = super::runner::wanted(i);
+                    let pending = wanted != super::runner::running(i);
+                    pending_any |= pending;
+                    Line::Row {
+                        label: o.label().to_owned(),
+                        value: match &wanted {
+                            Ok(j) => values[*j].clone(),
+                            Err(raw) => raw.clone(),
+                        },
+                        values,
+                        control: Control::Choice,
+                        dim: false,
+                        pending,
+                    }
+                }
                 Item::Export => Line::Row {
                     label: t("look.share.export.label").to_owned(),
                     value: t("look.share.export.value").to_owned(),
@@ -701,9 +831,35 @@ fn view(s: &State) -> View {
         Some(Item::Style) => (
             t("look.menu_style.label").to_owned(),
             t("look.menu_style.about").to_owned(),
-            vec![(style_words[0].clone(), !menu::classic(s)), (style_words[1].clone(), menu::classic(s))],
+            style_words.iter().enumerate().map(|(i, w)| (w.clone(), i == menu::style(s) as usize)).collect(),
             Vec::new(),
         ),
+        Some(&Item::Profile(i)) => {
+            let notes = super::profiles::with(|list| list.get(i).map(|p| super::profiles::summary(s, p)).unwrap_or_default());
+            let mut lines = vec![t("t2.profile.sets").to_owned()];
+            lines.extend(notes.into_iter().map(|n| format!("\t{n}")));
+            let name = super::profiles::with(|list| list.get(i).map(|p| p.name.clone()).unwrap_or_default());
+            (name, t("t2.profile.about").to_owned(), Vec::new(), lines)
+        }
+        Some(Item::SaveNow) => {
+            let notes = if crate::save_assist::takes_input() { Vec::new() } else { vec![t("t2.save.now.off").to_owned()] };
+            (t("t2.save.now.label").to_owned(), t("t2.save.now.about").to_owned(), Vec::new(), notes)
+        }
+        Some(Item::SaveLast) => (t("t2.save.last.label").to_owned(), t("t2.save.last.about").to_owned(), Vec::new(), Vec::new()),
+        Some(&Item::Runner(i)) => {
+            let o = &super::runner::OPTIONS[i];
+            let wanted = super::runner::wanted(i);
+            let options = (0..o.values.len()).map(|j| (o.value_name(j).to_owned(), wanted == Ok(j))).collect();
+            let running = match super::runner::running(i) {
+                Ok(j) => o.value_name(j).to_owned(),
+                Err(raw) => raw,
+            };
+            let notes = vec![
+                format!("{}\t{}", t("t2.badge.next"), larp_core::i18n::format("menu.status.this_run", &[&running])),
+                format!("\t{}", larp_core::i18n::format("t2.runner.file", &[&o.key])),
+            ];
+            (o.label().to_owned(), o.help().to_owned(), options, notes)
+        }
         Some(Item::Export) => (
             t("look.share.export.label").to_owned(),
             larp_core::i18n::format("look.share.export.about", &[&super::share::FILE_NAME]),
@@ -956,6 +1112,10 @@ pub(super) fn show(s: &State) -> bool {
     if s.opts.is_empty() {
         return false;
     }
+    if menu::style(s) == menu::Style::T2 {
+        return t2view::show(s);
+    }
+    larp_gpu::overlay::t2::menu::forget_menu();
     let v = view(s);
     // A first painting here, small, tells whether GDI paints at all.
     if paint(&v, 320, 180).is_none() {
@@ -963,6 +1123,21 @@ pub(super) fn show(s: &State) -> bool {
     }
     larp_gpu::overlay::show_painted(Arc::new(move |w, h| paint(&v, w, h)));
     true
+}
+
+/// The menu closes: T2's panel slides out, any other look's goes at once.
+pub(super) fn hide() {
+    larp_gpu::overlay::t2::menu::hide_menu();
+}
+
+/// The time since the last save the save assist saw, as the saves' row says it.
+fn last_save_text() -> String {
+    match crate::save_assist::last_save_ago() {
+        None => t("t2.save.last.unknown").to_owned(),
+        Some(None) => t("t2.save.last.none").to_owned(),
+        Some(Some(ago)) if ago.as_secs() < 60 => t("t2.save.last.now").to_owned(),
+        Some(Some(ago)) => larp_core::i18n::format("t2.save.last.ago", &[&(ago.as_secs() / 60)]),
+    }
 }
 
 // ---------------------------------------------------------------- painting
