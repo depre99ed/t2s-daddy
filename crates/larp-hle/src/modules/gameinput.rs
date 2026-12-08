@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -85,6 +85,8 @@ pub fn install_dualsense_triggers() {
 /// connected PlayStation and XInput pads, and stops USB PadHaptics streaming.
 /// Safe to call from any exit path (`lifecycle::end`, `kernel::exit`, crashes).
 pub fn shutdown() {
+    // The save assist's last event (`LARP_SAVE_ASSIST`; nothing without it).
+    crate::save_assist::exiting();
     #[cfg(windows)]
     {
         haptics::stop();
@@ -413,6 +415,61 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     larp_gpu::overlay::perf::key(keys.iter().any(|k| k.virtual_key == F9));
     keys.retain(|k| k.virtual_key != F9);
     keys
+}
+
+/// The save assist's chord, by position (SDL's and XInput's pads alike): LB +
+/// RB + d-pad down (L1 + R1 + down on a PlayStation pad), held
+/// [`crate::save_assist::CHORD_HOLD`].
+const SAVE_BUMPERS: u32 = LEFT_SHOULDER | RIGHT_SHOULDER;
+const SAVE_CHORD: u32 = SAVE_BUMPERS | DOWN;
+
+/// `LARP_SAVE_ASSIST=1` (off by default: then nothing here changes the poll):
+/// the chord and the save key (`crate::save_assist::key`) ask the title to
+/// save. The title is not given the key, nor the chord's buttons from the
+/// moment the chord is whole until they are let go, nor the d-pad's down
+/// while both bumpers are held on a pad (what the chord adds last). The
+/// bumpers held before the chord is whole do reach it (aim, the wheel), as
+/// with the F10 menu's chord. Nothing is taken while the menu is open.
+fn save_keys(mut pads: [Option<PadState>; PADS], mut keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
+    use crate::save_assist as save;
+    if !save::takes_input() || crate::settings::is_open() {
+        return (pads, keys);
+    }
+    let whole = pads.iter().flatten().any(|p| p.buttons & SAVE_CHORD == SAVE_CHORD);
+    let part = pads.iter().flatten().any(|p| p.buttons & SAVE_CHORD != 0);
+    let key = save::key();
+    let key_down = key.is_some_and(|vk| keys.iter().any(|k| k.virtual_key == vk));
+    let hide_chord = save::input(whole, part, key_down, maps_keys());
+    for pad in pads.iter_mut().flatten() {
+        if hide_chord {
+            pad.buttons &= !SAVE_CHORD;
+        } else if pad.buttons & SAVE_BUMPERS == SAVE_BUMPERS {
+            pad.buttons &= !DOWN;
+        }
+    }
+    if let Some(vk) = key {
+        keys.retain(|k| k.virtual_key != vk);
+    }
+    (pads, keys)
+}
+
+/// The title's last motor levels per pad, as [`Hub::rumble`] last took them
+/// ([`RUMBLE_SET`] and the levels), set again when a [`pulse`] ends.
+static TITLE_LEVELS: [AtomicU64; PADS] = [const { AtomicU64::new(0) }; PADS];
+/// Until when (our clock, [`now`]) a [`pulse`] shakes the pads; 0: none ever.
+static PULSE_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// Whether the rumble thread is giving the pads a pulse now.
+static PULSING: AtomicBool = AtomicBool::new(false);
+/// A pulse's levels: a quarter of each motor's.
+const PULSE_LEVELS: u64 = RUMBLE_SET | 0x4000 << 16 | 0x4000;
+
+/// The save assist's acknowledgement (`crate::save_assist`): the title's pads
+/// shake lightly for `length`, then get the title's own levels back. Only the
+/// save assist calls it; without a call the rumble thread sets what the title
+/// asks, as always.
+pub(crate) fn pulse(length: Duration) {
+    let length = u64::try_from(length.as_micros()).unwrap_or(u64::MAX);
+    PULSE_UNTIL.store(now().saturating_add(length), Ordering::Relaxed);
 }
 
 /// Diagnostics: F7 captures the next frame with its targets
@@ -797,15 +854,28 @@ impl Hub {
     }
 
     /// Sets on the host the motor levels the title asked for since the last
-    /// time, the newest per pad.
+    /// time, the newest per pad. While a [`pulse`] lasts its levels are set
+    /// instead (once, as it starts), and the title's last ones as it ends.
     fn rumble(&self) {
+        let pulsing = now() < PULSE_UNTIL.load(Ordering::Relaxed);
+        let edge = PULSING.swap(pulsing, Ordering::Relaxed) != pulsing;
         for (slot, wanted) in self.rumble.iter().enumerate() {
             let wanted = wanted.swap(0, Ordering::Relaxed);
             if wanted & RUMBLE_SET != 0 {
+                TITLE_LEVELS[slot].store(wanted, Ordering::Relaxed);
+            }
+            let send = match (pulsing, edge) {
+                (true, true) => PULSE_LEVELS,
+                (true, false) => 0,
+                // The pulse is over: the title's last levels (none asked: still).
+                (false, true) => TITLE_LEVELS[slot].load(Ordering::Relaxed) | RUMBLE_SET,
+                (false, false) => wanted,
+            };
+            if send & RUMBLE_SET != 0 {
                 // The title's pad `slot` is the host's pad in [`TITLE_HOST`]'s slot ([`compact`]).
                 let host = TITLE_HOST[slot].load(Ordering::Relaxed);
                 if host != u8::MAX {
-                    (lock(&self.rumbler))(usize::from(host), (wanted >> 16) as u16, wanted as u16);
+                    (lock(&self.rumbler))(usize::from(host), (send >> 16) as u16, send as u16);
                 }
             }
         }
@@ -839,6 +909,7 @@ impl Hub {
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
         let keys = perf_key(keys);
+        let (pads, keys) = save_keys(pads, keys);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();

@@ -88,6 +88,15 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_PERF_OVERLAY` | `mini` or `small` (small panel); `1`, `medium` or any other value (medium panel); `0`, `off` or blank (no panel) | off | Shows the performance panel (frame rate/time and the layer's counters) from the start; `F9` toggles it in game. Case and surrounding spaces are ignored. Set, it fixes the `F10` menu's start panel row. |
 | `LARP_STRETCH` | `0`, `1` | `0` (off) | `1` stretches the picture to the window instead of keeping its aspect with black letter/pillar-box bars on non-16:9 windows. |
 
+### Save assist (off by default; [sauvegardes.md](sauvegardes.md))
+| Variable | Values | Default | Description |
+|---|---|---|---|
+| `LARP_SAVE_ASSIST` | `0`, `1`, `observe` | `0` (off: nothing new runs) | `1`: the save chord (`LB` + `RB` + D-Pad Down held 1 s) and key, the save proposal and toasts, and the save events. `observe`: the events and the log only. |
+| `LARP_SAVE_PROMPT_MIN` | whole minutes | `15` | Minutes without a save of a slot before the proposal shows; `0`: never (the chord alone). |
+| `LARP_SAVE_KEY` | a key name as in `controls.ini`, `none` | `F8` | Keyboard equivalent of the chord. A key larp already uses (`F5`–`F10`; `F8` once the vehicle camera's auto-center hook is in) gives `F11` instead (logged). |
+| `LARP_EVENTS_FILE` | `<file>` | unset (no events) | JSON Lines file the save events are appended to (`session`, `save_prompt`, `save_request`, `save_committed`, `save_failed`). |
+| `LARP_SAVE_DEBUG` | `0`, `1` | `0` | Logs every change of the state read, every proposal and request, at info. |
+
 ### Mods, AMD Workarounds, Performance & Diagnostics
 | Variable | Values | Default | Description |
 |---|---|---|---|

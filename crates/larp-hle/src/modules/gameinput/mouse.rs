@@ -535,7 +535,8 @@ struct Bindings {
     flight: FlightBinds,
 }
 
-fn parse_vk(name: &str) -> Option<u8> {
+/// A key's virtual key from its name in `controls.ini` (also `LARP_SAVE_KEY`'s, `crate::save_assist`).
+pub(crate) fn parse_vk(name: &str) -> Option<u8> {
     let s = name.trim().to_ascii_uppercase();
     if s.len() == 1 {
         let b = s.as_bytes()[0];
@@ -621,7 +622,7 @@ fn parse_vk(name: &str) -> Option<u8> {
     }
 }
 
-fn vk_name(vk: u8) -> String {
+pub(crate) fn vk_name(vk: u8) -> String {
     if vk.is_ascii_uppercase() || vk.is_ascii_digit() {
         return (vk as char).to_string();
     }

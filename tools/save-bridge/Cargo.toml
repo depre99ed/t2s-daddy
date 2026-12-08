@@ -1,0 +1,19 @@
+[package]
+name = "larp-save-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+description = "larp's save assist bridge: a ViceHook plugin that reads the title's state and asks it to autosave, on larp's request"
+
+# Standalone, with no dependency: built on its own into larp_save_bridge.dll,
+# copied as LarpSaveBridge.asi beside ViceHook.dll (docs/sauvegardes.md).
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"

@@ -32,8 +32,8 @@ use larp_loader::callhook::{self, Regs};
 
 use crate::modules::gameinput::mouse::{self, AutoCenterMode};
 
-/// The first 16 hex digits of build 1.0.2.1's BLAKE3 hash.
-const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
+/// The first 16 hex digits of build 1.0.2.1's BLAKE3 hash (also `crate::save_assist`'s).
+pub(crate) const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
 
 const UI_FRONTEND_ACTIVE: usize = 0x0984_8c01;
 const USER_PAUSE: usize = 0x0abb_e2e0;

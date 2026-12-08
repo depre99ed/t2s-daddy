@@ -270,6 +270,9 @@ pub fn run(
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::vehicle::install(&hash, image.base()) };
+    // The save assist (`LARP_SAVE_ASSIST=1`; nothing without it), once the runner's keys are known.
+    // SAFETY: the mapped title image and its hash.
+    unsafe { larp_hle::save_assist::install(&hash, image.base()) };
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),
