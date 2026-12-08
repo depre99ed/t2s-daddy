@@ -1,8 +1,9 @@
 //! Pictures of the look without the game, to judge it before a run:
 //! `cargo test -p larp-gpu render_menu_preview -- --ignored` writes PNG files of the menu (French,
-//! sample rows, keyboard, Xbox and PlayStation buttons), the F9 strip and a notice, as a
-//! 1920 x 1080 output shows them, into `LARP_MENU_PREVIEW_DIR` (by default `apercus-menu` beside
-//! the source folder).
+//! sample rows, its tabs down the left, keyboard, Xbox and PlayStation buttons), its F9 strip
+//! section, the strip (by default, and with every figure on no background in pink), a notice and
+//! the pipelines' progress, as a 1920 x 1080 output shows them, into `LARP_MENU_PREVIEW_DIR` (by
+//! default `apercus-menu` beside the source folder).
 
 use super::menu::{Choosing, Confirm, Control, Device, Help, Key, KeyNames, Line, MenuView, Row, Tone};
 
@@ -24,9 +25,23 @@ fn hints() -> Vec<(Key, String)> {
 }
 
 fn tabs() -> Vec<String> {
-    ["Profils", "Affichage", "Commandes", "HUD et stats", "Mémoire", "Mise à l’échelle", "Images", "Sauvegardes", "Options du runner", "Qualité"]
-        .map(String::from)
-        .to_vec()
+    [
+        "Profils",
+        "Affichage",
+        "Commandes",
+        "HUD et stats",
+        "Mémoire",
+        "Mise à l’échelle",
+        "Images",
+        "Sauvegardes",
+        "Options du runner",
+        "Qualité",
+        "Ombres",
+        "Textures",
+        "Eau et volumétrie",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 fn base(tab: usize, lines: Vec<Line>, picked: usize, help: Help, device: Device) -> MenuView {
@@ -163,11 +178,9 @@ fn hud(device: Device, range: String) -> MenuView {
     let lines = vec![
         Line::Section("Indicateurs".into()),
         row("Conseiller au démarrage", "", Control::Switch(true)),
-        Line::Section("Panneaux de performances".into()),
-        row("Panneau affiché", "Petit", Control::Choice { many: true }),
-        row("Panneau de performances au démarrage (F9)", "Petit", Control::Choice { many: true }),
-        row("Fond du panneau", "50%", Control::Choice { many: true }),
-        row("Couleur du panneau", "Noir", Control::Choice { many: true }),
+        Line::Section("Panneau de performances".into()),
+        row("Panneau affiché", "", Control::Switch(true)),
+        row("Panneau de performances au démarrage (F9)", "", Control::Switch(true)),
         Line::Section("Position et taille".into()),
         row("Position du panneau", "En haut au centre", Control::Choice { many: true }),
         row("Décalage horizontal", "0 px", Control::Choice { many: true }),
@@ -181,7 +194,7 @@ fn hud(device: Device, range: String) -> MenuView {
         badges: vec![("En direct".into(), Tone::Ok)],
         notes: vec![range],
     };
-    let mut v = base(3, lines, 10, help, device);
+    let mut v = base(3, lines, 8, help, device);
     v.hints = vec![
         (Key::Step, "Pas ×10".into()),
         (Key::Back, "Fermer".into()),
@@ -194,6 +207,59 @@ fn hud(device: Device, range: String) -> MenuView {
 /// The F9 strip as the previews show it (sample figures), at the panels' size `scale`.
 fn strip(h: u32, scale: f32) -> (u32, u32, Vec<[u8; 4]>) {
     super::stats_preview(41.0, 33.0, 97.0, 182.0, (9_900_000_000, 11_800_000_000), Some((2, 82.0)), h, scale, None)
+}
+
+/// Every figure, in the menu's order, on no background, in the palette's pink.
+const ALL_PINK: (&str, &str, u8, &str) = ("fps,fg,ms,low1,gpu,watts,vram,gpu_temp,cpu,ram,clock,session", "none", 85, "#ff3d8b");
+
+/// The strip as [`ALL_PINK`] has it.
+fn strip_all_pink(h: u32) -> (u32, u32, Vec<[u8; 4]>) {
+    super::stats_preview(41.0, 33.0, 97.0, 182.0, (9_900_000_000, 11_800_000_000), Some((2, 82.0)), h, 1.0, Some(ALL_PINK))
+}
+
+/// The HUD tab scrolled to its "Panneau F9" section: no background, the text pink, then the
+/// figures shown in their order and the others; the text colour picked.
+fn strip_section(device: Device) -> MenuView {
+    let on = |label: &str| row(label, "", Control::Switch(true));
+    let off = |label: &str| row(label, "", Control::Switch(false));
+    let lines = vec![
+        Line::Section("Position et taille".into()),
+        row("Position du panneau", "En haut à gauche", Control::Choice { many: true }),
+        row("Décalage horizontal", "0 px", Control::Choice { many: true }),
+        row("Décalage vertical", "0 px", Control::Choice { many: true }),
+        row("Taille des panneaux", "100%", Control::Choice { many: true }),
+        row("Réinitialiser la position", "Réinitialiser", Control::Action),
+        Line::Section("Panneau F9".into()),
+        row("Fond", "Aucun", Control::Swatch { colour: None }),
+        row("Opacité du fond", "85 %", Control::Choice { many: true }),
+        row("Couleur du texte", "Rose", Control::Swatch { colour: Some([0xff, 0x3d, 0x8b]) }),
+        on("Images par seconde (fps)"),
+        on("Génération d’images (FG)"),
+        on("Temps par image (ms)"),
+        on("1 % le plus lent (1% low)"),
+        on("Charge de la carte graphique (GPU %)"),
+        on("Puissance de la carte graphique (W)"),
+        on("Mémoire vidéo (VRAM)"),
+        on("Température de la carte graphique (°C)"),
+        on("Processeur (CPU %)"),
+        on("Mémoire vive (RAM)"),
+        on("Heure"),
+        off("Temps de jeu"),
+    ];
+    let keyboard = device == Device::Keyboard;
+    let help = Help {
+        title: "Couleur du texte".into(),
+        text: "La couleur des chiffres (leurs noms et unités un peu plus pâles) : une couleur de la palette, ou n’importe laquelle : au clavier, Entrée, puis ses six chiffres hexadécimaux, puis Entrée.".into(),
+        badges: vec![("En direct".into(), Tone::Ok)],
+        notes: vec!["Code : #ff3d8b".into()],
+    };
+    let mut v = base(3, lines, 9, help, device);
+    v.hints = vec![
+        (Key::Confirm, if keyboard { "Taper un code" } else { "Choisir" }.into()),
+        (Key::Back, "Fermer".into()),
+        (Key::Reset, "Défaut".into()),
+    ];
+    v
 }
 
 fn out_dir() -> std::path::PathBuf {
@@ -239,6 +305,7 @@ fn render_menu_preview() {
     });
     choosing.hints = vec![(Key::Move, "Parcourir".into()), (Key::Confirm, "Valider".into()), (Key::Back, "Annuler".into())];
     save("2-menu-choix-manette-xbox.png", super::menu_preview(&choosing, w, h, 1.0).unwrap());
+    save("1b-menu-affichage-xbox.png", super::menu_preview(&display(Device::Xbox), w, h, 1.0).unwrap());
     save("3-menu-options-runner-playstation.png", super::menu_preview(&runner(Device::PlayStation), w, h, 1.0).unwrap());
     save("4-menu-sauvegardes-xbox.png", super::menu_preview(&saves(Device::Xbox), w, h, 1.0).unwrap());
     save("5-menu-profils-clavier.png", super::menu_preview(&profiles(Device::Keyboard), w, h, 1.0).unwrap());
@@ -288,6 +355,39 @@ fn render_menu_preview() {
     let mut out = super::menu_preview(&hud(Device::Xbox, range), w, h, 1.0).unwrap();
     super::lay_over(&mut out, w, &big, bw, bh, x, y);
     save("12-menu-position-apercu-xbox.png", out);
+    // The "Panneau F9" section, the text colour picked: the strip (every figure, no background,
+    // pink) shows meanwhile at its place, over the game.
+    let (pw, ph, pink) = strip_all_pink(h);
+    let (px, py) = super::strip_place(0, (0, 0), (pw, ph), (w, h));
+    for (device, name) in [(Device::Keyboard, "13-menu-panneau-f9-clavier.png"), (Device::Xbox, "14-menu-panneau-f9-xbox.png")] {
+        let mut out = super::menu_preview(&strip_section(device), w, h, 1.0).unwrap();
+        super::lay_over(&mut out, w, &pink, pw, ph, px, py);
+        save(name, out);
+    }
+    // The strip alone: every figure on no background in pink, and as it is by default.
+    let mut out = super::backdrop(w, h);
+    super::lay_over(&mut out, w, &pink, pw, ph, px, py);
+    save("15-f9-tous-elements-rose-sans-fond.png", out);
+    let mut out = super::backdrop(w, h);
+    super::lay_over(&mut out, w, &picture, sw, sh, (14 * h).div_ceil(941), (14 * h).div_ceil(941));
+    save("16-f9-par-defaut.png", out);
+    // The pipelines' progress at the start, and a notice under it.
+    let mut out = super::backdrop(w, h);
+    let (gw, gh, card) = super::progress::paint("Compilation des pipelines", 46_016, 84_251, w, h).unwrap();
+    super::lay_over(&mut out, w, &card, gw, gh, (w - gw) / 2, inset);
+    save("17-progression-des-pipelines.png", out);
+}
+
+/// Every tab is in the column at 1080p, the panel wider than the old 560 pixels but leaving the
+/// game most of the output.
+#[test]
+fn the_tabs_column_holds_every_tab_at_1080p() {
+    let v = display(Device::Keyboard);
+    assert_eq!(v.tabs.len(), 13);
+    let (pw, _, _) = super::menu::paint(&v, 1920, 1080).expect("painted");
+    assert_eq!(pw, 760);
+    // 13 tabs of 36 pixels under the keys fit between the head and the foot (64 + 52 high).
+    assert!(52 + 13 * 36 <= 1080 - 64 - 52 - 8);
 }
 
 /// The strip at 4K and at 720p lands where the anchor and the offset say, scaled to the output's
