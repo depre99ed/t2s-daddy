@@ -3,8 +3,9 @@
 //! The file names every setting the menu has by its stable key, in three
 //! sections: `[settings]` (the options of `settings.ini`), `[menu]` (the
 //! menu's own file and the start options) and `[controls]` (the Controls tab:
-//! `controls.ini`). It is self-describing: `[larp-settings]` has a `format`
-//! and a `version`.
+//! `controls.ini`). It is self-describing: `[t2sdaddy-settings]` has a
+//! `format` and a `version` (`[larp-settings]`, in files of before, is read
+//! the same).
 //!
 //! Nothing machine-specific goes in: no folder (the pipeline cache), no
 //! path, no DLL, nothing that names a device, and no memory budget (its
@@ -31,14 +32,17 @@ use super::{LAYER_KEYS, Pick, State, look, menu, parse as parse_choice, save};
 const NOTE_COLUMNS: usize = 74;
 
 /// The file the export writes, beside `settings.ini`.
-pub(super) const FILE_NAME: &str = "larp-settings-export.ini";
-/// The format's name and version, in `[larp-settings]`.
-const FORMAT: &str = "larp-settings";
+pub(super) const FILE_NAME: &str = "t2sdaddy-settings-export.ini";
+/// The format's name and version, in `[t2sdaddy-settings]`.
+const FORMAT: &str = "t2sdaddy-settings";
 const VERSION: u32 = 1;
 /// A file larger than this is not a settings file.
 const MAX_BYTES: u64 = 1 << 20;
 
-const HEADER: &str = "larp-settings";
+const HEADER: &str = "t2sdaddy-settings";
+/// The header's and the format's name in the files the runner wrote before 1.2.3-t2.2, read as
+/// [`HEADER`] and [`FORMAT`].
+const OLD_HEADER: &str = "larp-settings";
 const SETTINGS_SECTION: &str = "settings";
 const MENU_SECTION: &str = "menu";
 const CONTROLS_SECTION: &str = "controls";
@@ -128,7 +132,7 @@ pub(super) fn snapshot(s: &State) -> Vec<Entry> {
 /// The export's text.
 pub(super) fn render(entries: &[Entry]) -> String {
     let mut out = String::from(
-        "; CNF-Larp settings export (F10 menu). Share this file and import it with\n\
+        "; T2's Daddy settings export (F10 menu). Share this file and import it with\n\
          ; F10 > Display > Menu > Import settings.\n\
          ; Never in it: folders (pipeline cache), paths, DLLs, device names,\n\
          ; memory budgets. Unknown keys are ignored and invalid values skipped.\n\n",
@@ -168,6 +172,9 @@ pub(super) fn parse(text: &str) -> Result<Vec<Line>, String> {
         }
         if let Some(name) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
             section = name.trim().to_ascii_lowercase();
+            if section == OLD_HEADER {
+                section = HEADER.to_owned();
+            }
             continue;
         }
         if let Some((k, v)) = t.split_once('=') {
@@ -177,8 +184,8 @@ pub(super) fn parse(text: &str) -> Result<Vec<Line>, String> {
     let header = |key: &str| lines.iter().rev().find(|l| l.section == HEADER && l.key == key).map(|l| l.value.as_str());
     let version = header("version")
         .and_then(|v| v.parse::<u32>().ok())
-        .filter(|_| header("format").is_none_or(|f| f.eq_ignore_ascii_case(FORMAT)))
-        .ok_or_else(|| "not a settings file made by the export (no [larp-settings] version)".to_owned())?;
+        .filter(|_| header("format").is_none_or(|f| f.eq_ignore_ascii_case(FORMAT) || f.eq_ignore_ascii_case(OLD_HEADER)))
+        .ok_or_else(|| format!("not a settings file made by the export (no [{HEADER}] version)"))?;
     if version == 0 || version > VERSION {
         return Err(format!("version {version} is not one this build reads (it reads up to {VERSION})"));
     }
@@ -761,7 +768,10 @@ mod tests {
     #[test]
     fn what_is_exported_is_imported_as_it_was() {
         let text = render(&entries());
-        assert!(text.contains("[larp-settings]\nformat = larp-settings\nversion = 1"), "{text}");
+        assert!(text.contains("[t2sdaddy-settings]\nformat = t2sdaddy-settings\nversion = 1"), "{text}");
+        // A file of before, under its old header and format, is read the same.
+        let old = text.replace("[t2sdaddy-settings]\nformat = t2sdaddy-settings", "[larp-settings]\nformat = larp-settings");
+        assert_eq!(parse(&old).map(|l| l.len()), parse(&text).map(|l| l.len()));
         let plan = plan(&parse(&text).expect("our own export parses"));
         assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
         assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);

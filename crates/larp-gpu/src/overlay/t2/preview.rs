@@ -32,7 +32,7 @@ fn tabs() -> Vec<String> {
 fn base(tab: usize, lines: Vec<Line>, picked: usize, help: Help, device: Device) -> MenuView {
     MenuView {
         name: "T2's Daddy".into(),
-        version: "tk2 · LARP 1.2.3".into(),
+        version: larp_core::PRODUCT_VERSION.into(),
         fps: Some(41.0),
         paused: Some("En pause".into()),
         tabs: tabs(),
@@ -66,7 +66,7 @@ fn display(device: Device) -> MenuView {
         row("Limite d’images", "60", Control::Choice { many: true }),
         row("Synchronisation verticale", "", Control::Switch(true)),
         Line::Section("Image".into()),
-        row("Gamma", "défaut (Larp)", Control::Choice { many: true }),
+        row("Gamma", "défaut (T2's Daddy)", Control::Choice { many: true }),
         row("Exposition", "0", Control::Choice { many: true }),
         Line::Section("Langue".into()),
         row("Langue", "Français", Control::Choice { many: true }),

@@ -1042,7 +1042,7 @@ fn store() -> &'static Mutex<LiveStore> {
         if custom.is_empty() {
             tracing::warn!(
                 searched = %tried.join("; "),
-                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your Larp folder (next to options.ini), or set LARP_CONTROLS_INI to its full path"
+                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in the runner's folder (next to options.ini), or set LARP_CONTROLS_INI to its full path"
             );
         }
 

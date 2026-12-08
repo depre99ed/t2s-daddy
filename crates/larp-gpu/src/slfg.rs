@@ -252,7 +252,7 @@ pub(crate) fn init() {
         match load_and_init() {
             Ok(()) => {}
             Err(why) => {
-                tracing::warn!("Streamline frame generation (LARP_FG_BACKEND=streamline): {why}; larp's own present stays");
+                tracing::warn!("Streamline frame generation (LARP_FG_BACKEND=streamline): {why}; the runner's own present stays");
                 let _ = WHY_NOT.set(why);
             }
         }

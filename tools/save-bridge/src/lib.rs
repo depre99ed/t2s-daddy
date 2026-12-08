@@ -233,7 +233,7 @@ impl Api {
     }
 
     fn log(&self, text: &str) {
-        let mut line: Vec<u8> = b"LarpSaveBridge: ".to_vec();
+        let mut line: Vec<u8> = b"T2's Daddy save bridge: ".to_vec();
         line.extend(text.bytes().filter(|&b| b != 0));
         line.push(0);
         // SAFETY: ViceHook's logger, a terminated UTF-8 line.
@@ -356,7 +356,7 @@ fn run(api: Api) {
                 let missing: Vec<String> =
                     USED.iter().zip(bound).filter(|&(_, b)| !b).map(|(id, _)| format!("{id:#018X}")).collect();
                 api.log(&format!(
-                    "linked to larp's save assist (game {game}, ViceHook {hook:#08x}, tag {tag:#x}); natives not bound: {}",
+                    "linked to T2's Daddy (game {game}, ViceHook {hook:#08x}, tag {tag:#x}); natives not bound: {}",
                     if missing.is_empty() { "none".to_owned() } else { missing.join(", ") }
                 ));
             }

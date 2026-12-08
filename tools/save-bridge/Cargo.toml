@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"
-description = "larp's save assist bridge: a ViceHook plugin that reads the title's state and asks it to autosave, on larp's request"
+description = "T2's Daddy's save assist bridge: a ViceHook plugin that reads the title's state and asks it to autosave, on the runner's request"
 
 # Standalone, with no dependency: built on its own into larp_save_bridge.dll,
 # copied as LarpSaveBridge.asi beside ViceHook.dll (docs/sauvegardes.md).

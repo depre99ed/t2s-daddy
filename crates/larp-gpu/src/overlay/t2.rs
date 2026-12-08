@@ -20,22 +20,24 @@ mod preview;
 pub(crate) const SLIDE_IN_MS: u64 = tokens::D2_MS;
 pub(crate) const SLIDE_OUT_MS: u64 = tokens::D1_MS;
 
-/// The name the launcher gives the runner (`LARP_RUNNER_NAME`), "T2's Daddy" without it.
+/// The name the launcher gives the runner (`LARP_RUNNER_NAME`), [`larp_core::PRODUCT_NAME`]
+/// ("T2's Daddy") without it.
 pub fn runner_name() -> String {
     std::env::var("LARP_RUNNER_NAME")
         .ok()
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "T2's Daddy".to_owned())
+        .unwrap_or_else(|| larp_core::PRODUCT_NAME.to_owned())
 }
 
-/// The runner's version as shown: `LARP_RUNNER_VERSION`, else this build's line.
+/// The runner's version as shown after its name: `LARP_RUNNER_VERSION`, else this build's
+/// ([`larp_core::PRODUCT_VERSION`], "1.2.3-t2.2").
 pub fn runner_version() -> String {
     std::env::var("LARP_RUNNER_VERSION")
         .ok()
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "tk2 · LARP 1.2.3".to_owned())
+        .unwrap_or_else(|| larp_core::PRODUCT_VERSION.to_owned())
 }
 
 /// A stand-in for the game's picture behind the previews (no game runs in a test): a sky, a
