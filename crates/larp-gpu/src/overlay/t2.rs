@@ -123,7 +123,9 @@ pub fn write_png(path: &std::path::Path, w: u32, h: u32, rgb: &[[u8; 3]]) -> std
     std::fs::write(path, png)
 }
 
-/// The F9 strip painted for an output `height` high: its size and pixels.
+/// The F9 strip painted for an output `height` high at the panels' size `scale` (1: 100 %): its
+/// size and pixels.
+#[allow(clippy::too_many_arguments)]
 pub fn stats_preview(
     fps: f64,
     low1: f64,
@@ -132,6 +134,7 @@ pub fn stats_preview(
     vram: (u64, u64),
     generated: Option<(u32, f64)>,
     height: u32,
+    scale: f32,
 ) -> (u32, u32, Vec<[u8; 4]>) {
     let f = stats::Figures {
         fps,
@@ -143,7 +146,15 @@ pub fn stats_preview(
         vram: Some(vram),
         detail: true,
     };
-    stats::paint(&f, height, 1.0)
+    stats::paint(&f, height, scale)
+}
+
+/// Where the overlay puts the F9 strip, `size` large, on an output `output` large, for the anchor
+/// numbered `anchor` (an index into `panels::ANCHORS`) and the offset `offset` (pixels of a
+/// 1080-row output, across then down).
+pub fn strip_place(anchor: usize, offset: (i32, i32), size: (u32, u32), output: (u32, u32)) -> (u32, u32) {
+    let anchor = anchor.min(super::panels::ANCHORS.len() - 1) as u8;
+    super::panels::position((anchor % 3, anchor / 3), offset, size, output, super::panels::margin(output.1))
 }
 
 /// A notice painted for an output `w` x `h`.

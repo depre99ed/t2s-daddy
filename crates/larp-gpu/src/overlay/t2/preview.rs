@@ -158,6 +158,45 @@ fn profiles(device: Device) -> MenuView {
     base(0, lines, 3, help, device)
 }
 
+/// The HUD tab with the strip's place and size, the vertical offset picked (the strip shows
+/// meanwhile where it goes).
+fn hud(device: Device, range: String) -> MenuView {
+    let lines = vec![
+        Line::Section("Indicateurs".into()),
+        row("Conseiller au démarrage", "", Control::Switch(true)),
+        Line::Section("Panneaux de performances".into()),
+        row("Panneau affiché", "Petit", Control::Choice { many: true }),
+        row("Panneau de performances au démarrage (F9)", "Petit", Control::Choice { many: true }),
+        row("Fond du panneau", "50%", Control::Choice { many: true }),
+        row("Couleur du panneau", "Noir", Control::Choice { many: true }),
+        Line::Section("Position et taille".into()),
+        row("Position du panneau", "En haut au centre", Control::Choice { many: true }),
+        row("Décalage horizontal", "0 px", Control::Choice { many: true }),
+        row("Décalage vertical", "+24 px", Control::Choice { many: true }),
+        row("Taille des panneaux", "150%", Control::Choice { many: true }),
+        row("Réinitialiser la position", "Réinitialiser", Control::Action),
+    ];
+    let help = Help {
+        title: "Décalage vertical".into(),
+        text: "Déplace le panneau vers le haut (-) ou le bas (+), en pixels d’un écran 1080p (mis à l’échelle du vôtre). Gauche/droite : 1 px ; avec Maj ou une gâchette : 10 px. Il reste toujours entier à l’écran.".into(),
+        badges: vec![("En direct".into(), Tone::Ok)],
+        notes: vec![range],
+    };
+    let mut v = base(3, lines, 10, help, device);
+    v.hints = vec![
+        (Key::Step, "Pas ×10".into()),
+        (Key::Back, "Fermer".into()),
+        (Key::Reset, "Défaut".into()),
+        (Key::ResetAll, "Tout réinitialiser".into()),
+    ];
+    v
+}
+
+/// The F9 strip as the previews show it (sample figures), at the panels' size `scale`.
+fn strip(h: u32, scale: f32) -> (u32, u32, Vec<[u8; 4]>) {
+    super::stats_preview(41.0, 33.0, 97.0, 182.0, (9_900_000_000, 11_800_000_000), Some((2, 82.0)), h, scale)
+}
+
 fn out_dir() -> std::path::PathBuf {
     match std::env::var_os("LARP_MENU_PREVIEW_DIR") {
         Some(d) => d.into(),
@@ -215,12 +254,59 @@ fn render_menu_preview() {
     save("7-menu-glissement-a-mi-course.png", super::menu_preview(&display(Device::Keyboard), w, h, 0.5).unwrap());
     // The F9 strip in its corner (top left, the default) and two notices, over the game.
     let mut out = super::backdrop(w, h);
-    let (sw, sh, strip) = super::stats_preview(41.0, 33.0, 97.0, 182.0, (9_900_000_000, 11_800_000_000), Some((2, 82.0)), h);
-    super::lay_over(&mut out, w, &strip, sw, sh, (14 * h).div_ceil(941), (14 * h).div_ceil(941));
+    let (sw, sh, picture) = strip(h, 1.0);
+    let (x, y) = super::strip_place(0, (0, 0), (sw, sh), (w, h));
+    assert_eq!((x, y), ((14 * h).div_ceil(941), (14 * h).div_ceil(941)), "the default corner as before");
+    super::lay_over(&mut out, w, &picture, sw, sh, x, y);
     let inset = (16 * h).div_ceil(1080);
     let (nw, nh, notice) = super::notice_preview("Effet des réglages : 38 → 41 fps", Tone::Ok, w, h).unwrap();
     super::lay_over(&mut out, w, &notice, nw, nh, (w - nw) / 2, inset + h / 12);
     let (nw2, nh2, notice2) = super::notice_preview("Impossible maintenant : mission en cours", Tone::Wait, w, h).unwrap();
     super::lay_over(&mut out, w, &notice2, nw2, nh2, (w - nw2) / 2, inset + h / 12 + nh + 24);
     save("8-f9-et-notices.png", out);
+    // The strip at the top's middle, its own size.
+    let mut out = super::backdrop(w, h);
+    let (x, y) = super::strip_place(1, (0, 0), (sw, sh), (w, h));
+    super::lay_over(&mut out, w, &picture, sw, sh, x, y);
+    save("9-f9-haut-centre.png", out);
+    // Placed freely at 150 %: from the left edge's middle, 60 pixels right and 220 up (at 1080p).
+    // Its letters are drawn at that size (Inter rasterised larger), not stretched.
+    let mut out = super::backdrop(w, h);
+    let (bw, bh, big) = strip(h, 1.5);
+    assert!(bh as f32 >= sh as f32 * 1.45 && bw as f32 >= sw as f32 * 1.4, "{sw}x{sh} -> {bw}x{bh}");
+    let (x, y) = super::strip_place(3, (60, -220), (bw, bh), (w, h));
+    assert_eq!((x, y), (super::super::panels::margin(h) + 60, (h - bh) / 2 - 220));
+    super::lay_over(&mut out, w, &big, bw, bh, x, y);
+    save("10-f9-position-libre-150.png", out);
+    // The menu with the vertical offset picked: the strip (150 %, top middle, 24 down) shows
+    // meanwhile where it goes, over the menu where they meet, as the overlay draws them.
+    let [_, (least, most)] = super::super::panels::limits((1, 0), (bw, bh), (w, h), super::super::panels::margin(h));
+    let range = format!("Sur cet écran : de {least} px à +{most} px.");
+    let mut out = super::menu_preview(&hud(Device::Keyboard, range.clone()), w, h, 1.0).unwrap();
+    let (x, y) = super::strip_place(1, (0, 24), (bw, bh), (w, h));
+    super::lay_over(&mut out, w, &big, bw, bh, x, y);
+    save("11-menu-position-apercu-clavier.png", out);
+    let mut out = super::menu_preview(&hud(Device::Xbox, range), w, h, 1.0).unwrap();
+    super::lay_over(&mut out, w, &big, bw, bh, x, y);
+    save("12-menu-position-apercu-xbox.png", out);
+}
+
+/// The strip at 4K and at 720p lands where the anchor and the offset say, scaled to the output's
+/// rows, and stays on the output however far the offset goes.
+#[test]
+fn the_strip_lands_at_its_anchor_and_offset_at_every_output() {
+    for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (3440, 1440)] {
+        let (sw, sh, _) = strip(h, 1.5);
+        let k = h as f32 / 1080.0;
+        let m = super::super::panels::margin(h);
+        let (x, y) = super::strip_place(8, (-100, -50), (sw, sh), (w, h));
+        assert_eq!(x, w - sw - m - (100.0 * k).round() as u32, "{w}x{h}");
+        assert_eq!(y, h - sh - m - (50.0 * k).round() as u32, "{w}x{h}");
+        for anchor in 0..9 {
+            for offset in [(4000, 4000), (-4000, -4000), (4000, -4000)] {
+                let (x, y) = super::strip_place(anchor, offset, (sw, sh), (w, h));
+                assert!(x + sw <= w && y + sh <= h, "{w}x{h} {anchor} {offset:?}");
+            }
+        }
+    }
 }
