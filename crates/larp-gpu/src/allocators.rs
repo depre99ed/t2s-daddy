@@ -37,6 +37,49 @@ struct Pooled {
     allocator: ID3D12CommandAllocator,
     kind: usize,
     state: Mutex<State>,
+    /// Its resets so far ([`free`]; `LARP_ALLOCATOR_LIFE`).
+    resets: AtomicU64,
+}
+
+/// `LARP_ALLOCATOR_LIFE=<resets>` (issue #3285; unset or `0`: off, as
+/// before): after this many resets an allocator is let go instead of kept,
+/// and a new one is made when one is needed. An allocator's memory grows
+/// with the largest recording it ever held and is reused, never given back,
+/// at its reset; pooled for the whole run, the allocators taken by one
+/// thread after another each end as large as the busiest recording any of
+/// them took, and the card's memory outside the layer's pools grew through
+/// a long session (one AMD run: +0.8 GB every 15 min without, flat with
+/// 256; 1% low 8.7 -> 14.0 fps). With it on, a thread takes the free
+/// allocator that has waited longest ([`take`]), so every one ages and
+/// none is left at the bottom of the pool for the whole run.
+fn life() -> u64 {
+    static LIFE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LIFE.get_or_init(|| {
+        let Ok(asked) = std::env::var("LARP_ALLOCATOR_LIFE") else {
+            return 0;
+        };
+        let life = parse_life(&asked);
+        match life {
+            Some(0) => {}
+            Some(n) => {
+                tracing::info!(resets = n, "command allocators: let go after this many resets (LARP_ALLOCATOR_LIFE)")
+            }
+            None => {
+                tracing::warn!(asked = %asked, "command allocators: LARP_ALLOCATOR_LIFE is not a number of resets; off")
+            }
+        }
+        life.unwrap_or(0)
+    })
+}
+
+/// [`life`] of the text `value`: a number of resets (`0` or `off`: off), or
+/// `None` if it is none.
+fn parse_life(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("off") {
+        return Some(0);
+    }
+    value.parse().ok()
 }
 
 // SAFETY: D3D12 allocators may be used from any thread; every use of this
@@ -106,6 +149,13 @@ static FREE: Mutex<[Vec<Arc<Pooled>>; 2]> = Mutex::new([Vec::new(), Vec::new()])
 
 /// Resets an allocator no lease and no thread holds and keeps it for reuse.
 /// (Nothing else can reach it: no thread takes it, no list is on it.)
+/// With `LARP_ALLOCATOR_LIFE`, one reset that many times is let go instead
+/// ([`life`]): no thread's [`Taken`] and no lease holds it (the callers'
+/// conditions), so this reference, or the dropping lease's, is its last,
+/// and the allocator is released right after, with no lock of this module
+/// held. It was just reset, so the card runs nothing recorded from it; the
+/// lists last opened on it are closed and are opened on another allocator
+/// before they record again ([`open`]).
 fn free(pooled: Arc<Pooled>) {
     // SAFETY: every list recorded from it since its reset gave its lease
     // back: none is recording, and none the card may still run.
@@ -113,6 +163,11 @@ fn free(pooled: Arc<Pooled>) {
         crate::host::fail(format_args!("a command allocator did not reset ({e})"));
     }
     COUNTS[RESET].fetch_add(1, Relaxed);
+    let life = life();
+    if life != 0 && pooled.resets.fetch_add(1, Relaxed) + 1 >= life {
+        COUNTS[RETIRED].fetch_add(1, Relaxed);
+        return;
+    }
     let kind = pooled.kind;
     FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].push(pooled);
 }
@@ -131,7 +186,18 @@ fn drain_preserving_capacity<T>(items: &mut Vec<T>, mut consume: impl FnMut(T)) 
 
 #[cfg(test)]
 mod tests {
-    use super::drain_preserving_capacity;
+    use super::{drain_preserving_capacity, parse_life};
+
+    #[test]
+    fn allocator_life_is_off_unless_a_number_of_resets_is_given() {
+        assert_eq!(parse_life(""), Some(0));
+        assert_eq!(parse_life(" off "), Some(0));
+        assert_eq!(parse_life("0"), Some(0));
+        assert_eq!(parse_life("256"), Some(256));
+        assert_eq!(parse_life(" 64 "), Some(64));
+        assert_eq!(parse_life("lots"), None);
+        assert_eq!(parse_life("-1"), None);
+    }
 
     #[test]
     fn draining_allocators_keeps_the_per_kind_vector_allocation() {
@@ -233,7 +299,13 @@ fn claim(pooled: &Pooled, frame: u64) -> bool {
 /// A reset allocator of `kind`, kept or made, taken by a thread (`taken`)
 /// or by one list alone.
 fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
-    let kept = FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].pop();
+    let kept = {
+        let mut pools = FREE.lock().unwrap_or_else(|e| e.into_inner());
+        let pool = &mut pools[kind];
+        // With `LARP_ALLOCATOR_LIFE` the one kept longest, so that every
+        // allocator ages ([`life`]); else the last kept, as before.
+        if life() != 0 && !pool.is_empty() { Some(pool.remove(0)) } else { pool.pop() }
+    };
     let pooled = match kept {
         Some(p) => p,
         None => {
@@ -244,7 +316,7 @@ fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
             // SAFETY: plain object creation.
             let allocator: ID3D12CommandAllocator = unsafe { host.device.CreateCommandAllocator(KINDS[kind]) }?;
             COUNTS[ALIVE].fetch_add(1, Relaxed);
-            Arc::new(Pooled { allocator, kind, state: Mutex::default() })
+            Arc::new(Pooled { allocator, kind, state: Mutex::default(), resets: AtomicU64::new(0) })
         }
     };
     lock(&pooled).taken = taken;
@@ -280,11 +352,13 @@ const RESET: usize = 1;
 const LISTS: usize = 2;
 const SKIPPED: usize = 3;
 const ALIVE: usize = 4;
+const RETIRED: usize = 5;
 /// Since the last report: allocators a list was opened on in a frame
 /// (counted once a frame each), allocator resets, lists opened on them,
 /// host lists a submission did not send as they held nothing
-/// ([`skipped`]); and allocators alive.
-static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// ([`skipped`]); allocators alive; and, since the last report, allocators
+/// let go after their last reset ([`life`]).
+static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// A submission did not send a host list: it was given back with nothing
 /// recorded since (a title list submitted again with no reset).
@@ -316,9 +390,15 @@ pub(crate) fn log(frames: f64) {
     );
     #[cfg(not(feature = "diagnostics"))]
     let untouched = "";
+    let retired = COUNTS[RETIRED].swap(0, Relaxed);
+    let retired = if life() != 0 {
+        format!("; {:.2} let go after {} resets (LARP_ALLOCATOR_LIFE)", retired as f64 / frames, life())
+    } else {
+        String::new()
+    };
     tracing::debug!(
         "command allocators a frame: {:.1} recorded into, {:.1} lists opened on them ({:.1} an allocator), {:.1} reset; \
-         {} alive, {free} of them reset and free; host lists not sent as they held nothing {:.1}{untouched}",
+         {} alive, {free} of them reset and free; host lists not sent as they held nothing {:.1}{untouched}{retired}",
         used as f64 / frames,
         lists as f64 / frames,
         lists as f64 / used.max(1) as f64,
