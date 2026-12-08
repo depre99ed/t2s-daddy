@@ -1,4 +1,5 @@
-//! The performance panel, in a corner of the output: the title's frame rate and frame time over
+//! The performance panel, in a corner of the output or wherever the menu put it (`super::panels`:
+//! nine anchors and an offset from them): the title's frame rate and frame time over
 //! the last second (with the rate frame generation presents at, while it runs, in brackets after
 //! the title's) and a graph of the last frames' times, the same pair for the slowest hundredth and
 //! thousandth of the last minute's frames and for its longest frame, how busy the card is and what
@@ -138,6 +139,13 @@ pub fn set_size(size: Size) {
         super::hide_corner();
     }
     super::painted::sized(size);
+}
+
+/// The settings menu's rows of the panel's place and size are picked (`on`), or no longer: the
+/// small strip shows meanwhile where it goes, even with F9 off (the medium panel, when it is the
+/// one shown, shows there itself), painted again at each call so that a change shows at once.
+pub fn preview(on: bool) {
+    super::painted::preview(on);
 }
 
 /// Sessions of the panel so far: one more each time it shows after being off, so that its history

@@ -1,7 +1,8 @@
 //! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
 //! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
 //! overlay blends over the output. The drawing is the author's own, ported from his panels for
-//! VIctory and Darner (`painted/*`).
+//! VIctory and Darner (`painted/*`). While the settings menu's rows of its place and size are
+//! picked, another thread paints it at each change, F9 off or not ([`preview`]).
 
 mod canvas;
 mod paint;
@@ -10,7 +11,7 @@ mod small;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use paint::Snapshot;
@@ -106,7 +107,7 @@ impl Recorder {
         let lows = super::perf::frame_lows(self.minute.iter().map(|f| f.1));
         let (times, _, amd, streamline) = super::perf::generation();
         let (_, height) = output();
-        Snapshot {
+        let snapshot = Snapshot {
             fps: title,
             frame_ms: if title > 0.0 { 1000.0 / title } else { 0.0 },
             low1_fps: lows.map_or(0.0, |[ms, _, _]| 1000.0 / f64::from(ms)),
@@ -122,7 +123,9 @@ impl Recorder {
             counted: lows.is_some(),
 
             height,
-        }
+        };
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot.clone());
+        snapshot
     }
 }
 
@@ -154,19 +157,131 @@ fn paint_loop(from: Receiver<Snapshot>) {
         if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             continue;
         }
-        let strip = if larp_look() {
-            let mut canvas = small::paint(&s, s.height);
-            shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
-            Arc::new((canvas.w, canvas.h, straight(&canvas.px)))
-        } else {
-            Arc::new(t2_strip(&s))
-        };
+        let strip = Arc::new(paint_strip(&s));
         // Under the record's lock, which a change of size takes: a picture made as the panel is
         // hidden is not shown after.
         let held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
         if held.is_some() && super::perf::size() == super::perf::Size::Small {
             super::show_painted_in_corner(shows(strip));
         }
+    }
+}
+
+/// The strip for `s`, in the look chosen, at the panels' size: its size and straight-alpha pixels.
+fn paint_strip(s: &Snapshot) -> (u32, u32, Vec<[u8; 4]>) {
+    if larp_look() {
+        let mut canvas = small::paint(s, s.height);
+        shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
+        (canvas.w, canvas.h, straight(&canvas.px))
+    } else {
+        t2_strip(s)
+    }
+}
+
+/// The strip shown while the settings menu's rows of the panel's place and size are picked
+/// ([`preview`]): whether it is wanted, and the asks so far (each paints it again).
+struct Preview {
+    on: bool,
+    asked: u64,
+}
+
+static PREVIEW: Mutex<Preview> = Mutex::new(Preview { on: false, asked: 0 });
+static PREVIEW_WAKE: Condvar = Condvar::new();
+/// The output a preview was last asked again for from the present, as `width << 32 | height`, so
+/// that the present asks once a size.
+static PREVIEW_FOR: AtomicU64 = AtomicU64::new(0);
+/// The figures the strip was last painted with (the preview shows them while the strip runs).
+static LAST: Mutex<Option<Snapshot>> = Mutex::new(None);
+
+fn preview_state() -> std::sync::MutexGuard<'static, Preview> {
+    PREVIEW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The menu's rows of the strip's place or size are picked (`on`, at each change and each second
+/// the menu is shown again), or no longer: while they are, the strip shows where it goes, F9 off
+/// or not, painted on a thread of its own. When they no longer are, the strip goes if F9 has it
+/// off; F9's own strip goes on as it was.
+pub(super) fn preview(on: bool) {
+    let mut p = preview_state();
+    if !on {
+        if p.on {
+            p.on = false;
+            // Under the preview's lock, which its painting thread holds to show a picture: none
+            // made before this shows after it.
+            if super::perf::size() == super::perf::Size::Off {
+                super::hide_corner();
+            }
+        }
+        return;
+    }
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        let _ = std::thread::Builder::new().name("larp-perf-preview".into()).spawn(preview_loop);
+    });
+    p.on = true;
+    p.asked += 1;
+    PREVIEW_WAKE.notify_all();
+}
+
+fn preview_loop() {
+    let mut done = 0u64;
+    loop {
+        let asked = {
+            let mut p = preview_state();
+            while !(p.on && p.asked != done) {
+                p = PREVIEW_WAKE.wait(p).unwrap_or_else(|e| e.into_inner());
+            }
+            p.asked
+        };
+        done = asked;
+        if super::perf::size() == super::perf::Size::Medium {
+            continue;
+        }
+        let output = super::last_output();
+        let strip = Arc::new(paint_strip(&preview_snapshot(output.1)));
+        let p = preview_state();
+        // The medium panel, when it is the one shown, keeps its place: it shows where it goes.
+        if p.on && p.asked == asked && super::perf::size() != super::perf::Size::Medium {
+            PREVIEW_FOR.store(0, Ordering::Relaxed);
+            super::show_painted_in_corner(Arc::new(move |w, h| {
+                if (w, h) == output {
+                    return Some((strip.0, strip.1, strip.2.clone()));
+                }
+                // Painted for another output: painted again for this one, asked once.
+                let key = (u64::from(w) << 32) | u64::from(h);
+                if PREVIEW_FOR.swap(key, Ordering::Relaxed) != key {
+                    let mut p = preview_state();
+                    if p.on {
+                        p.asked += 1;
+                        PREVIEW_WAKE.notify_all();
+                    }
+                }
+                None
+            }));
+        }
+    }
+}
+
+/// The figures of a preview for an output `height` rows high: the strip's own last ones while it
+/// runs, else the title's rate of the last second (no 1 % low: no frame of it was counted).
+fn preview_snapshot(height: u32) -> Snapshot {
+    if super::perf::size() == super::perf::Size::Small
+        && let Some(mut s) = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    {
+        s.height = height;
+        return s;
+    }
+    let fps = super::perf::recent_fps(1).unwrap_or(0.0);
+    // With frame generation: the title's rate times the frames shown for each of its own.
+    let (times, _, amd, _) = super::perf::generation();
+    Snapshot {
+        fps,
+        frame_ms: if fps > 0.0 { 1000.0 / fps } else { 0.0 },
+        low1_fps: 0.0,
+        generation: (times, amd),
+        screen_fps: if times > 1 { fps * f64::from(times) } else { fps },
+        counted: false,
+        height,
     }
 }
 
@@ -312,7 +427,7 @@ mod tests {
             let shown = straight(&canvas.px);
             let mut px = vec![[70u8, 80, 90]; (w * h) as usize];
             let (x0, y0) =
-                super::super::panels::place((canvas.w, canvas.h), (w, h), (14 * h).div_ceil(941));
+                super::super::panels::place((canvas.w, canvas.h), (w, h), super::super::panels::margin(h));
             for y in 0..canvas.h.min(h.saturating_sub(y0)) {
                 for x in 0..canvas.w.min(w.saturating_sub(x0)) {
                     let [r, g, b, a] = shown[(y * canvas.w + x) as usize];
