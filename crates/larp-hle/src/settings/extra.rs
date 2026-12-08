@@ -283,8 +283,11 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
     let o = &STARTS[i];
     let value = o.values[to].0;
     if o.key == "panel_shown" {
-        // At once and not kept: the panel at the start is `perf_overlay`'s.
-        larp_gpu::overlay::perf::set_size(larp_gpu::overlay::perf::Size::of(to as u32));
+        // At once, and kept like F9 does: the panel at the next start is `perf_overlay`'s, so a
+        // panel turned on from the menu used to vanish at the next game.
+        let size = larp_gpu::overlay::perf::Size::of(to as u32);
+        larp_gpu::overlay::perf::set_size(size);
+        keep_panel(s, size);
         println!("settings       menu: panel_shown -> {}", name(o.values[to].1));
         return;
     }
