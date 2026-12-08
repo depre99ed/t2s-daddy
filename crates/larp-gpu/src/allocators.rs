@@ -55,9 +55,9 @@ struct Pooled {
 fn life() -> u64 {
     static LIFE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *LIFE.get_or_init(|| {
-        let Ok(asked) = std::env::var("LARP_ALLOCATOR_LIFE") else {
-            return 0;
-        };
+        // Unset: 256 (T2's Daddy's default; no fps cost on the bench, keeps long sessions'
+        // card memory from creeping up). `0` or `off` turns it off.
+        let asked = std::env::var("LARP_ALLOCATOR_LIFE").unwrap_or_else(|_| "256".to_owned());
         let life = parse_life(&asked);
         match life {
             Some(0) => {}

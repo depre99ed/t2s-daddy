@@ -954,11 +954,12 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
 /// `LARP_RECORD_PRIORITY` (issue #3674, off by default): the Windows thread
 /// priority the title's recording threads are raised to, `None` to leave
 /// them as the title made them. `1`, `on` or `highest`: HIGHEST; `above`:
-/// ABOVE_NORMAL; unset, `0` or anything else: none.
+/// ABOVE_NORMAL; `0` or anything else: none. Unset: HIGHEST (T2's Daddy's default:
+/// +2 fps on the bench, both passes, same picture).
 fn record_priority() -> Option<i32> {
     static ASKED: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
     *ASKED.get_or_init(|| {
-        let asked = std::env::var("LARP_RECORD_PRIORITY").ok()?;
+        let asked = std::env::var("LARP_RECORD_PRIORITY").unwrap_or_else(|_| "1".to_owned());
         let priority = parse_record_priority(&asked);
         match priority {
             Some(p) => tracing::info!(

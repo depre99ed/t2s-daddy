@@ -53,10 +53,10 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         experimental: false,
         name: ("Modèle DLSS", "DLSS model"),
         about: (
-            "Modèle d'IA qui agrandit l'image (DLSS, NVIDIA). M par défaut ; K et J sont plus légers pour la carte ; L vise Ultra performance. Sans effet sans DLSS.",
-            "AI model that upscales the image (DLSS, NVIDIA). M by default; K and J are lighter on the card; L aims at Ultra Performance. No effect without DLSS.",
+            "Modèle d'IA qui agrandit l'image (DLSS, NVIDIA). K par défaut (le plus rapide au banc, même image) ; M (DLSS 4.5) est un peu plus lourd ; J est plus léger ; L vise Ultra performance. Sans effet sans DLSS.",
+            "AI model that upscales the image (DLSS, NVIDIA). K by default (fastest on the bench, same picture); M (DLSS 4.5) is a little heavier; J is lighter; L aims at Ultra Performance. No effect without DLSS.",
         ),
-        values: &[("", "Par défaut (M)", "Default (M)"), ("J", "J", "J"), ("K", "K", "K"), ("L", "L", "L"), ("M", "M", "M")],
+        values: &[("", "Par défaut (K)", "Default (K)"), ("J", "J", "J"), ("K", "K", "K"), ("L", "L", "L"), ("M", "M", "M")],
     },
     RunnerOption {
         key: "LARP_SHARPENING",
@@ -199,6 +199,17 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         values: &[("", "Par défaut (oui)", "Default (on)"), ("0", "Non", "Off")],
     },
     RunnerOption {
+        key: "LARP_RECORD_PRIORITY",
+        category: Category::Performance,
+        experimental: false,
+        name: ("Priorité des fils de préparation", "Priority of the preparation threads"),
+        about: (
+            "Monte la priorité des fils qui préparent les commandes graphiques. Utile seulement quand le processeur limite les images par seconde ; peut gêner le reste du PC.",
+            "Raises the priority of the threads that prepare graphics commands. Only useful when the processor limits the frame rate; can slow the rest of the PC.",
+        ),
+        values: &[("", "Par défaut (haute)", "Default (high)"), ("above", "Au-dessus de la normale", "Above normal"), ("0", "Non", "No")],
+    },
+    RunnerOption {
         key: "LARP_REFLEX_SLEEP",
         category: Category::Performance,
         experimental: false,
@@ -208,6 +219,17 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
             "Yes by default: cuts controller-to-screen delay. No can give a little more throughput, but up to one more frame of delay. Untested on Windows.",
         ),
         values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
+    },
+    RunnerOption {
+        key: "LARP_ALLOCATOR_LIFE",
+        category: Category::Stability,
+        experimental: false,
+        name: ("Recyclage de la mémoire des commandes", "Recycling of command memory"),
+        about: (
+            "Stoppe la mémoire graphique qui gonfle au fil d'une longue partie (+0,8 Go par 15 min sans, stable avec). Effet mesuré sur AMD sous Linux seulement.",
+            "Stops graphics memory from creeping up over a long session (+0.8 GB per 15 min without, flat with). Measured on AMD under Linux only.",
+        ),
+        values: &[("", "Par défaut (oui, 256)", "Default (yes, 256)"), ("0", "Non", "No")],
     },
     RunnerOption {
         key: "LARP_SAVE_ASSIST",
