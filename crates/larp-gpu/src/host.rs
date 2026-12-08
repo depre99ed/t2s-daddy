@@ -11013,7 +11013,7 @@ impl Host {
             if progress.is_empty() && fault_va.is_none() {
                 text.push_str(
                     "; no list was in flight and no page fault: the device was removed outside our command \
-                     lists (on NVIDIA check the shader heap: larp.exe nv-profile)",
+                     lists (on NVIDIA check the shader heap: T2sDaddy.exe nv-profile)",
                 );
             }
             let mut plain = crumbs.pHeadAutoBreadcrumbNode;

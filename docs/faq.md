@@ -25,25 +25,25 @@ Console titles expect a 16 GB **Unified Memory Architecture (UMA)** where CPU an
 
 ### 3. How do I go Fullscreen?
 - Press **`Alt + Enter`** at any time in-game to toggle Borderless Fullscreen.
-- Or, in Enhanced `larp.exe`, add `$env:LARP_DISPLAY_MODE = 'borderless'` inside `Larp\bin\launch.ps1` to start in Borderless Fullscreen automatically every time.
+- Or, in Enhanced `T2sDaddy.exe`, add `$env:LARP_DISPLAY_MODE = 'borderless'` inside `Larp\bin\launch.ps1` to start in Borderless Fullscreen automatically every time.
 
 ---
 
 ### 4. I don't see `series-s.cmd`, `series-x.cmd`, or `configure.cmd`!
 Two possibilities:
 1. **Windows hides file extensions by default:** Look for files simply named **`configure`**, **`series-s`**, and **`series-x`** (with gear/command icons) in your `Larp\` folder.
-2. **You downloaded the GitHub *Source code* ZIP instead of the release FULL ZIP:** Always download the **`...-FULL.zip`** asset from [**Releases**](https://github.com/gamingwithhomie/larp/releases/latest) (not "Source code (zip)"). The FULL zip contains the complete `Larp\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\larp.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, and `bin\shader-replace\`). Use the smaller **`...-UPDATE.zip`** only when updating an existing `Larp\` folder.
+2. **You downloaded the GitHub *Source code* ZIP instead of the release FULL ZIP:** Always download the **`...-FULL.zip`** asset from [**Releases**](https://github.com/gamingwithhomie/larp/releases/latest) (not "Source code (zip)"). The FULL zip contains the complete `Larp\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\T2sDaddy.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, and `bin\shader-replace\`). Use the smaller **`...-UPDATE.zip`** only when updating an existing `Larp\` folder.
 
 ---
 
 ### 5. Do I still need NVIDIA Profile Inspector? Why did Profile Inspector not stop my crashes?
-- **With Enhanced `larp.exe`:** **No** — just run `& "C:\path\to\Larp\bin\larp.exe" nv-profile --mb 2048` (or `1024` on 8 GB GPUs) once from an **Administrator PowerShell**.
-- **Why manual Profile Inspector failed for many people:** Early guides copied from older builds told users to add `victory.exe` in step 10 instead of **`larp.exe`**! Because the executable is named **`larp.exe`**, adding `victory.exe` leaves `larp.exe` at the default 512 MiB heap (our startup `[advisor]` warns you if `larp.exe` is still at 512 MiB).
-- **Manual NVIDIA Profile Inspector steps (if using stock `larp.exe`):**
+- **With Enhanced `T2sDaddy.exe`:** **No** — just run `& "C:\path\to\Larp\bin\T2sDaddy.exe" nv-profile --mb 2048` (or `1024` on 8 GB GPUs) once from an **Administrator PowerShell**.
+- **Why manual Profile Inspector failed for many people:** Early guides copied from older builds told users to add `victory.exe` in step 10 instead of **`T2sDaddy.exe`**! Because the executable is named **`T2sDaddy.exe`**, adding `victory.exe` leaves `T2sDaddy.exe` at the default 512 MiB heap (our startup `[advisor]` warns you if `T2sDaddy.exe` is still at 512 MiB).
+- **Manual NVIDIA Profile Inspector steps (if using stock `T2sDaddy.exe`):**
   1. Open `nvidiaProfileInspector.exe`, click **Create new profile** (sun/star icon), name it `larp`.
   2. Enable the **Show unknown settings** filter icon (top bar) so hidden driver hex keys appear.
   3. Find **`0x001ABC0F`** and set it to **`0x80000000`** (2 GB, for 12 GB+ GPUs) or **`0x40000000`** (1 GB, for 8–10 GB GPUs).
-  4. Click **Add application to current profile** and select **`Larp\bin\larp.exe`** *(NOT `victory.exe`!)*.
+  4. Click **Add application to current profile** and select **`Larp\bin\T2sDaddy.exe`** *(NOT `victory.exe`!)*.
   5. Click **Apply changes** (top right).
 - **If an NVIDIA device-removal crash persists after correcting the shader heap:** follow the [D3D12 device-removal diagnostics](troubleshooting-and-crashes.md#2-detailed-fixes-for-common-errors). `LARP_D3D12_DRED=1` records the command list and faulting GPU address. In older logs, `no breadcrumbs (0x887A0004)` means DRED data was unavailable; it is not necessarily the device-removal reason.
 
@@ -51,7 +51,7 @@ Two possibilities:
 
 ### 6. Why does my game crash after 5–10 minutes on an 8 GB GPU (e.g., RTX 3070 Laptop / 4060), or have random frame drops while driving?
 - **Crashes after 5–10 minutes:**
-  1. Verify the NVIDIA shader heap (`0x001ABC0F`) is actually applied to **`larp.exe`** (`& "C:\path\to\Larp\bin\larp.exe" nv-profile` should say `1024 MiB` or `2048 MiB`, not `512 MiB`).
+  1. Verify the NVIDIA shader heap (`0x001ABC0F`) is actually applied to **`T2sDaddy.exe`** (`& "C:\path\to\Larp\bin\T2sDaddy.exe" nv-profile` should say `1024 MiB` or `2048 MiB`, not `512 MiB`).
   2. Open `Larp\options.ini` and set **`stream_budget = 2000`** (or `2200`) so streamed textures don't exceed 8 GB VRAM as you drive across the map.
   3. Press **`F10`** in-game and set **Texture Detail** to **`-1`** if VRAM still hits 100%.
   4. On 16 GB RAM PCs, make sure your Windows **Pagefile (Virtual Memory)** is enabled on an SSD (System Managed or 16–32 GB).

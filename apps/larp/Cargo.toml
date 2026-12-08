@@ -7,6 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The program is `bin\T2sDaddy.exe` (it was `larp.exe` before T2's Daddy 1.2.3-t2.2); the package
+# keeps its name for `cargo -p larp`. The launcher takes `T2sDaddy.exe` when it is there, else
+# `larp.exe` (other runners, older versions).
+[[bin]]
+name = "T2sDaddy"
+path = "src/main.rs"
+
 [dependencies]
 larp-core.workspace = true
 larp-pe.workspace = true

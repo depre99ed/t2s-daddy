@@ -1,4 +1,4 @@
-//! `larp nv-profile`: NVIDIA's shader heap for the game, through the driver's own profiles.
+//! `T2sDaddy nv-profile`: NVIDIA's shader heap for the game, through the driver's own profiles.
 //!
 //! Ported from Darner (`nvprofile.rs`, GPL-3.0-or-later).
 //! The driver keeps the compiled code of every pipeline in a heap of 512 MiB by default.
@@ -12,6 +12,9 @@ use anyhow::{Context, Result, bail};
 /// The driver setting: the size of the shader heap, in bytes (a DWORD).
 pub const SHADER_HEAP_SETTING: u32 = 0x001A_BC0F;
 /// Our profile's name.
+/// The driver's name for the runner's profile: the key it is found by, so a profile made by an
+/// older version (then `larp.exe`) is the one changed or taken away. Not shown: the messages say
+/// "the runner's profile".
 pub const PROFILE: &str = "Larp (shader heap)";
 /// The sizes offered, MiB.
 pub const SIZES_MB: [u32; 2] = [1024, 2048];
@@ -103,7 +106,10 @@ pub fn bytes_of(mb: u32) -> u32 {
 
 pub fn exe_names(own: Option<&str>, extra: &[String]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    let candidates = std::iter::once("larp.exe")
+    // This program by its name now and before (an install of an older version, or another
+    // runner, still named `larp.exe`), then the one running, then those asked for.
+    let candidates = [larp_core::EXE_NAME, "larp.exe"]
+        .into_iter()
         .chain(own)
         .chain(extra.iter().map(String::as_str));
     for name in candidates {
@@ -368,7 +374,7 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     drs.set_heap(ours, bytes)?;
     for exe in exes {
         match drs.profile_of(exe)? {
-            Some((_, name)) if name == PROFILE => println!("{exe}: already in \"{PROFILE}\""),
+            Some((_, name)) if name == PROFILE => println!("{exe}: already in the runner's profile"),
             Some((handle, name)) => {
                 drs.set_heap(handle, bytes)?;
                 println!(
@@ -377,13 +383,13 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
             }
             None => {
                 drs.add_app(ours, exe)?;
-                println!("{exe}: added to \"{PROFILE}\"");
+                println!("{exe}: added to the runner's profile");
             }
         }
     }
     drs.save()?;
     println!(
-        "shader heap set to {mb} MiB. Start the game again for it to apply; `larp nv-profile --remove` takes it away."
+        "shader heap set to {mb} MiB. Start the game again for it to apply; `T2sDaddy nv-profile --remove` takes it away."
     );
     Ok(())
 }
@@ -395,10 +401,10 @@ pub fn remove() -> Result<()> {
             drs.delete_profile(handle)?;
             drs.save()?;
             println!(
-                "removed the profile \"{PROFILE}\"; the driver's own settings apply again"
+                "removed the runner's profile; the driver's own settings apply again"
             );
         }
-        None => println!("there is no profile \"{PROFILE}\": nothing to remove"),
+        None => println!("the runner has no profile in the driver: nothing to remove"),
     }
     Ok(())
 }

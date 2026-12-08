@@ -173,7 +173,7 @@ fn data_dirs(configured: Option<PathBuf>, env_set: bool, root: &Path) -> Vec<(&'
 }
 
 pub fn run() -> Result<()> {
-    let exe = std::env::current_exe().context("locating larp.exe")?;
+    let exe = std::env::current_exe().context("locating the program")?;
     let bin_dir = exe.parent().unwrap_or_else(|| Path::new("."));
     let root = bin_dir.parent().unwrap_or(bin_dir);
 

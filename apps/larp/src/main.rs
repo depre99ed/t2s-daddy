@@ -1,7 +1,10 @@
-//! `larp`: the command-line front end.
+//! `T2sDaddy.exe` (T2's Daddy, the runner; `larp` before 1.2.3-t2.2): the command-line front end.
 //!
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
+
+// The binary crate is named after the program's file, `T2sDaddy.exe`.
+#![allow(non_snake_case)]
 
 mod advisor;
 mod agility;
@@ -59,9 +62,9 @@ static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimallo
 
 #[derive(Parser)]
 #[command(
-    name = "larp",
-    version,
-    about = "Run an Xbox Series title natively on Windows"
+    name = "T2sDaddy",
+    version = larp_core::PRODUCT_VERSION,
+    about = "T2's Daddy: run an Xbox Series title natively on Windows"
 )]
 struct Cli {
     /// Display language (e.g. en, de, fr, es, pl, pt-BR, ru, tr, zh-CN, zh-TW, auto).
@@ -176,10 +179,10 @@ enum Command {
         /// Set the shader heap to 1024 or 2048 MiB (requires Administrator).
         #[arg(long, value_name = "MB")]
         mb: Option<u32>,
-        /// Remove the "Larp (shader heap)" profile (requires Administrator).
+        /// Remove the runner's NVIDIA profile for the shader heap (requires Administrator).
         #[arg(long)]
         remove: bool,
-        /// Extra executable names to include alongside `larp.exe`.
+        /// Extra executable names to include alongside this program's (`T2sDaddy.exe`).
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
     },
@@ -262,7 +265,7 @@ fn main() -> Result<()> {
         } => {
             // First thing on the execute path, before anything that can load a
             // DLL: `menu_choices` below queries NVIDIA's API, and `nvapi64.dll`
-            // pulls in a `winmm.dll` proxy beside larp.exe as its own
+            // pulls in a `winmm.dll` proxy beside the program as its own
             // dependency. A proxy or mod reads the process' name once, in its
             // `DllMain`, so `LARP_HOST_NAME` (see `host_name::apply`) has to
             // be in place by then, or a patch gated on that name stays off.
@@ -322,12 +325,12 @@ mod tests {
     fn run_budgets_reject_zero_and_values_above_one_tib() {
         for option in ["--stream-budget", "--card-budget"] {
             for value in ["0", "1048577"] {
-                let parsed = Cli::try_parse_from(["larp", "run", "game.exe", option, value]);
+                let parsed = Cli::try_parse_from(["T2sDaddy", "run", "game.exe", option, value]);
                 assert!(parsed.is_err(), "{option} {value} should be rejected");
             }
         }
         assert!(Cli::try_parse_from([
-            "larp",
+            "T2sDaddy",
             "run",
             "game.exe",
             "--stream-budget",
@@ -363,10 +366,10 @@ fn show_config() -> Result<()> {
 #[cfg(test)]
 #[test]
 fn translate_requires_a_positive_worker_count() {
-    let zero = Cli::try_parse_from(["larp", "translate", "--jobs", "0"]);
+    let zero = Cli::try_parse_from(["T2sDaddy", "translate", "--jobs", "0"]);
     assert_eq!(zero.err().unwrap().kind(), clap::error::ErrorKind::ValueValidation);
-    assert!(Cli::try_parse_from(["larp", "translate", "--jobs", "1"]).is_ok());
-    assert!(Cli::try_parse_from(["larp", "translate"]).is_ok());
+    assert!(Cli::try_parse_from(["T2sDaddy", "translate", "--jobs", "1"]).is_ok());
+    assert!(Cli::try_parse_from(["T2sDaddy", "translate"]).is_ok());
 }
 
 /// Paths given on the command line, or the game directory (`LARP_GAME_DIR`).
