@@ -45,13 +45,6 @@ pub(super) struct RunnerOption {
 }
 
 const NO_YES: &[(&str, &str, &str)] = &[("", "Par défaut (non)", "Default (no)"), ("1", "Oui", "Yes")];
-const RUNNERS: &[(&str, &str, &str)] =
-    &[("", "Par défaut (celui du runner)", "Default (the runner's)"), ("1", "Oui", "Yes"), ("0", "Non", "No")];
-const TO_CONFIRM: (&str, &str) = (
-    "Optimisation de shaders en cours d'ajout au runner. Nom et valeurs à confirmer : sans effet tant que le runner ne les lit pas.",
-    "Shader optimisation being added to the runner. Name and values to be confirmed: no effect until the runner reads them.",
-);
-
 /// Every switch, in the launcher's order (`fiches\t2.json`).
 pub(super) const OPTIONS: &[RunnerOption] = &[
     RunnerOption {
@@ -141,33 +134,6 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
             "Yes by default: cuts controller-to-screen delay. No can give a little more throughput, but up to one more frame of delay. Untested on Windows.",
         ),
         values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
-    },
-    RunnerOption {
-        key: "LARP_W32_BARRIER_OPT",
-        category: Category::Performance,
-        experimental: true,
-        name: ("Shaders : barrières à 32 fils", "Shaders: 32-thread barriers"),
-        about: TO_CONFIRM,
-        values: RUNNERS,
-    },
-    RunnerOption {
-        key: "LARP_SHADER_NV_WAVE64",
-        category: Category::Performance,
-        experimental: true,
-        name: ("Shaders NVIDIA : groupes de 64", "NVIDIA shaders: groups of 64"),
-        about: TO_CONFIRM,
-        values: RUNNERS,
-    },
-    RunnerOption {
-        key: "LARP_ROOT_CONSTANTS",
-        category: Category::Performance,
-        experimental: true,
-        name: ("Shaders : constantes racines (#3458)", "Shaders: root constants (#3458)"),
-        about: (
-            "Interrupteur du correctif #3458, en cours d'ajout au runner. Nom et valeurs à confirmer : sans effet tant que le runner ne les lit pas.",
-            "Switch for the #3458 fix, being added to the runner. Name and values to be confirmed: no effect until the runner reads them.",
-        ),
-        values: RUNNERS,
     },
     RunnerOption {
         key: "LARP_ALLOCATOR_LIFE",
