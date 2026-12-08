@@ -19,9 +19,11 @@ mod font;
 pub mod perf;
 mod painted;
 pub mod panels;
+pub mod t2;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// The colour of a span of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,13 +190,15 @@ fn put(place: Place, panel: Panel) {
     put_content(place, Content::Panel(panel));
 }
 
-fn put_content(place: Place, panel: Content) {
+/// Puts `panel` at `place`; its number.
+fn put_content(place: Place, panel: Content) -> u64 {
     let slot = &SLOTS[place as usize];
     let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
     *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel));
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     slot.shown.store(true, Ordering::Release);
     SHOWN.store(true, Ordering::Release);
+    number
 }
 
 fn take_away(place: Place) {
@@ -203,21 +207,113 @@ fn take_away(place: Place) {
     SHOWN.store(SLOTS.iter().any(|s| s.shown.load(Ordering::Acquire)), Ordering::Release);
 }
 
+/// The middle's picture as T2's Daddy's menu shows it: against the output's right edge, sliding
+/// in when it comes ([`show_side`]) and out when it goes ([`hide_side`]).
+struct Slide {
+    /// The middle's content is the side panel.
+    side: bool,
+    /// Coming in (or in), or going out.
+    opening: bool,
+    /// When the slide began: at the first present that draws it.
+    start: Option<Instant>,
+    /// How much of it showed when the slide began (0 none, 1 all).
+    from: f32,
+}
+
+static SLIDE: Mutex<Slide> = Mutex::new(Slide { side: false, opening: true, start: None, from: 0.0 });
+
+fn slide() -> std::sync::MutexGuard<'static, Slide> {
+    SLIDE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Slide {
+    /// How much of the panel shows at `now` (0 to 1).
+    fn shown(&self, now: Instant) -> f32 {
+        let Some(start) = self.start else { return self.from };
+        if t2::reduced_motion() {
+            return if self.opening { 1.0 } else { 0.0 };
+        }
+        let whole = Duration::from_millis(if self.opening { t2::SLIDE_IN_MS } else { t2::SLIDE_OUT_MS });
+        let left = if self.opening { 1.0 - self.from } else { self.from };
+        let length = whole.as_secs_f32() * left;
+        let t = if length <= 0.0 { 1.0 } else { (now.saturating_duration_since(start).as_secs_f32() / length).min(1.0) };
+        if self.opening {
+            // Ease out: fast, then settling.
+            self.from + (1.0 - self.from) * (1.0 - (1.0 - t).powi(3))
+        } else {
+            // Ease in: leaving, faster as it goes.
+            self.from * (1.0 - t * t)
+        }
+    }
+}
+
 /// Shows `panel` in the middle from the next present on, in place of the
 /// one shown there.
 pub fn show(panel: Panel) {
+    let mut s = slide();
+    s.side = false;
     put(Place::Middle, panel);
 }
 
 /// Shows in the middle, from the next present on, the picture `painter`
 /// paints for the output (called again on each show and output change).
 pub fn show_painted(painter: Painter) {
+    let mut s = slide();
+    s.side = false;
     put_content(Place::Middle, Content::Painted(painter));
 }
 
 /// Shows no panel in the middle from the next present on.
 pub fn hide() {
+    let mut s = slide();
+    s.side = false;
     take_away(Place::Middle);
+}
+
+/// Shows the picture `painter` paints against the right edge of the output, from the next present
+/// on: sliding in if it was not there (or was going), in place of the one there if it was.
+pub fn show_side(painter: Painter) {
+    let mut s = slide();
+    let there = s.side && SLOTS[Place::Middle as usize].shown.load(Ordering::Acquire);
+    if !there || !s.opening {
+        let from = if there { s.shown(Instant::now()) } else { 0.0 };
+        *s = Slide { side: true, opening: true, start: None, from };
+    }
+    put_content(Place::Middle, Content::Painted(painter));
+}
+
+/// The side panel slides out, then shows no more (any other middle panel goes at once).
+pub fn hide_side() {
+    let mut s = slide();
+    if !s.side {
+        take_away(Place::Middle);
+        return;
+    }
+    if !SLOTS[Place::Middle as usize].shown.load(Ordering::Acquire) {
+        return;
+    }
+    if !s.opening {
+        return;
+    }
+    let from = s.shown(Instant::now());
+    *s = Slide { side: true, opening: false, start: None, from };
+}
+
+/// The last output a panel was drawn on, as `width << 32 | height` (0: none yet).
+static OUTPUT: AtomicU64 = AtomicU64::new(0);
+
+/// The output a present draws the panels on (one store; read by the painters to paint for it
+/// ahead, the menu's at its opening; a picture painted for another size is painted again).
+pub(crate) fn note_output(width: u32, height: u32) {
+    OUTPUT.store((u64::from(width) << 32) | u64::from(height), Ordering::Relaxed);
+}
+
+/// The last output seen, 1920 x 1080 before any.
+pub(crate) fn last_output() -> (u32, u32) {
+    match OUTPUT.load(Ordering::Relaxed) {
+        0 => (1920, 1080),
+        v => ((v >> 32) as u32, v as u32),
+    }
 }
 
 /// Shows in the corner, from the next present on, the picture `painter` paints.
@@ -258,6 +354,22 @@ pub fn show_notice(panel: Panel) {
 /// Shows no notice from the next present on.
 pub fn hide_notice() {
     take_away(Place::Notice);
+}
+
+/// Shows as the notice, from the next present on, the picture `painter` paints; its number, for
+/// [`hide_notice_if`].
+pub(crate) fn show_notice_painted(painter: Painter) -> u64 {
+    put_content(Place::Notice, Content::Painted(painter))
+}
+
+/// Shows no notice from the next present on, if the one shown is the one numbered `number`.
+pub(crate) fn hide_notice_if(number: u64) {
+    let slot = &SLOTS[Place::Notice as usize];
+    let held = slot.panel.lock().unwrap_or_else(|e| e.into_inner());
+    if held.as_ref().is_some_and(|(n, _)| *n == number) {
+        take_away(Place::Notice);
+    }
+    drop(held);
 }
 
 /// Whether a panel is to be drawn.
@@ -993,6 +1105,8 @@ mod copy {
         width: u32,
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
+        // (The painters paint for this output ahead: T2's menu, `super::t2::menu`.)
+        super::note_output(width, height);
         let texel = texel(format)?;
         let buffers: Vec<ID3D12Resource> = PLACES
             .iter()
@@ -1091,7 +1205,11 @@ mod copy {
             return None;
         }
         let (x, y) = match place {
-            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Middle => match side_x(width, f.Width, false) {
+                Side::Not => ((width - f.Width) / 2, (height - f.Height) / 2),
+                Side::At(x) => (x, (height - f.Height) / 2),
+                Side::Hidden => return None,
+            },
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
             Place::Top => ((width - f.Width) / 2, inset),
             // Clear of the pipelines' progress at the top; inside the output (checked above).
@@ -1132,14 +1250,57 @@ mod copy {
         if f.Width > width || f.Height > height {
             return None;
         }
+        let inset = (16 * height).div_ceil(1080);
         let at = match place {
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
-            _ => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Middle => match side_x(width, f.Width, true) {
+                Side::Not => ((width - f.Width) / 2, (height - f.Height) / 2),
+                Side::At(x) => (x, (height - f.Height) / 2),
+                Side::Hidden => return None,
+            },
+            Place::Top => ((width - f.Width) / 2, inset.min(height - f.Height)),
+            Place::Notice => ((width - f.Width) / 2, (inset + height / 12).min(height - f.Height)),
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())
     }
 
+    /// Where the middle's picture is when it is the side panel.
+    enum Side {
+        /// It is not: in the middle.
+        Not,
+        /// Its left edge at this present's column.
+        At(u32),
+        /// Nothing of it shows now.
+        Hidden,
+    }
+
+    /// The side panel's left edge at this present, `panel` wide on an output `width` wide: sliding
+    /// (`animate`, when it is blended) or in place. Once it has slid out the middle shows nothing
+    /// more.
+    fn side_x(width: u32, panel: u32, animate: bool) -> Side {
+        let mut s = super::slide();
+        if !s.side {
+            return Side::Not;
+        }
+        let now = std::time::Instant::now();
+        if s.start.is_none() {
+            s.start = Some(now);
+        }
+        let shown = if animate {
+            s.shown(now)
+        } else if s.opening {
+            1.0
+        } else {
+            0.0
+        };
+        if !s.opening && shown <= 0.0 {
+            super::take_away(Place::Middle);
+            return Side::Hidden;
+        }
+        let visible = ((panel as f32 * shown).round() as u32).min(width).min(panel);
+        if visible == 0 { Side::Hidden } else { Side::At(width - visible) }
+    }
 }
 
 #[cfg(test)]

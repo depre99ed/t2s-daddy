@@ -154,9 +154,13 @@ fn paint_loop(from: Receiver<Snapshot>) {
         if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             continue;
         }
-        let mut canvas = small::paint(&s, s.height);
-        shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
-        let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
+        let strip = if larp_look() {
+            let mut canvas = small::paint(&s, s.height);
+            shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
+            Arc::new((canvas.w, canvas.h, straight(&canvas.px)))
+        } else {
+            Arc::new(t2_strip(&s))
+        };
         // Under the record's lock, which a change of size takes: a picture made as the panel is
         // hidden is not shown after.
         let held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
@@ -164,6 +168,35 @@ fn paint_loop(from: Receiver<Snapshot>) {
             super::show_painted_in_corner(shows(strip));
         }
     }
+}
+
+/// Whether the strip keeps LarpCity's own drawing (`LARP_PANEL_LOOK=larp`) instead of T2's Daddy's.
+fn larp_look() -> bool {
+    static READ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READ.get_or_init(|| std::env::var("LARP_PANEL_LOOK").is_ok_and(|v| v.trim().eq_ignore_ascii_case("larp")))
+}
+
+/// The strip in T2's Daddy's look (`super::t2::stats`), with the card's figures read here, on the
+/// painting thread: its busy share (the frame line's), its draw (NVIDIA's library) and its memory
+/// (DXGI), the last two only with the strip's detail on.
+fn t2_strip(s: &Snapshot) -> (u32, u32, Vec<[u8; 4]>) {
+    use super::panels::{self, Part};
+    let detail = panels::shows(Part::SmallDetail);
+    let figures = super::t2::stats::Figures {
+        fps: s.fps,
+        frame_ms: s.frame_ms,
+        low1: s.counted.then_some(s.low1_fps),
+        generated: (s.generation.0 > 1).then_some((s.generation.0, s.screen_fps)),
+        busy: if detail { super::perf::busy() } else { None },
+        watts: if detail { super::t2::power::watts() } else { None },
+        vram: if detail {
+            crate::host::host().and_then(|h| h.video_memory_groups()).map(|g| (g[0][1], g[0][0]))
+        } else {
+            None
+        },
+        detail,
+    };
+    super::t2::stats::paint(&figures, s.height, panels::scale())
 }
 
 /// The background's colour gradient under a premultiplied picture `w` wide, `strength(row)` (0 to

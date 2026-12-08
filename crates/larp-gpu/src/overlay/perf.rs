@@ -188,6 +188,53 @@ pub(crate) fn second(busy_percent: Option<f64>, copied_mb: f64) {
         Ordering::Relaxed,
     );
     COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
+    rate_of_second();
+}
+
+/// The title's frames a second of the frame line's last seconds, as f64 bits, the newest at
+/// `SECONDS - 1` (modulo the ring); filled by the present thread alone.
+static RATES: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
+static SECONDS: AtomicU64 = AtomicU64::new(0);
+/// The title's frames that reached the present so far ([`sampler::frame`]), and the count and
+/// time at the frame line's last second ([`second`]).
+static FRAMES: AtomicU64 = AtomicU64::new(0);
+static LAST_SECOND: std::sync::Mutex<Option<(std::time::Instant, u64)>> = std::sync::Mutex::new(None);
+
+/// A second of the frame line ended: the title's rate over it, kept with the last ones.
+fn rate_of_second() {
+    let (now, frames) = (std::time::Instant::now(), FRAMES.load(Ordering::Relaxed));
+    let before = LAST_SECOND.lock().unwrap_or_else(|e| e.into_inner()).replace((now, frames));
+    let Some((at, counted)) = before else { return };
+    let secs = now.duration_since(at).as_secs_f64();
+    if secs < 0.05 {
+        return;
+    }
+    let fps = frames.saturating_sub(counted) as f64 / secs;
+    let n = SECONDS.load(Ordering::Relaxed);
+    RATES[(n % RATES.len() as u64) as usize].store(fps.to_bits(), Ordering::Relaxed);
+    SECONDS.store(n + 1, Ordering::Release);
+}
+
+/// Seconds the frame line counted so far: a measure waits for new ones by it.
+pub fn seconds_counted() -> u64 {
+    SECONDS.load(Ordering::Acquire)
+}
+
+/// The mean of the title's rates over the last `seconds` counted (at most 16), if that many were.
+pub fn recent_fps(seconds: usize) -> Option<f64> {
+    let n = SECONDS.load(Ordering::Acquire);
+    let k = seconds.clamp(1, RATES.len()) as u64;
+    if n < k {
+        return None;
+    }
+    let sum: f64 = (n - k..n).map(|i| f64::from_bits(RATES[(i % RATES.len() as u64) as usize].load(Ordering::Relaxed))).sum();
+    Some(sum / k as f64)
+}
+
+/// The card's busy share of the last second, in percent, when the frame line knows it.
+pub(crate) fn busy() -> Option<f32> {
+    let v = f32::from_bits(BUSY.load(Ordering::Relaxed));
+    (!v.is_nan()).then_some(v)
 }
 
 pub(crate) use sampler::frame;
@@ -282,6 +329,7 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
+        super::FRAMES.fetch_add(1, Ordering::Relaxed);
         super::poll_key();
         let size = Size::of(toggles());
         if size == Size::Off {
