@@ -213,10 +213,29 @@ pub(crate) fn busy() -> Option<f32> {
     (!v.is_nan()).then_some(v)
 }
 
+/// When the player got in the world this run, as `larp_hle`'s save assist sees it ([`in_game`]).
+static IN_GAME_AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+/// When the title's first frame reached the present: the session's start when nothing says when
+/// the player got in the world (the save assist off).
+static FIRST_FRAME: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The player is in the world (the first time this run): the strip's session time counts from now.
+pub fn in_game() {
+    let _ = IN_GAME_AT.set(std::time::Instant::now());
+}
+
+/// The time played this run: since the player got in the world, else since the title's first
+/// frame; none before that.
+pub(crate) fn played() -> Option<std::time::Duration> {
+    IN_GAME_AT.get().or(FIRST_FRAME.get()).map(std::time::Instant::elapsed)
+}
+
 /// One of the title's frames reached the host's present (on either path): counted, F9 read now
 /// and then, and the frame's time noted while the strip shows.
 pub(crate) fn frame() {
-    FRAMES.fetch_add(1, Ordering::Relaxed);
+    if FRAMES.fetch_add(1, Ordering::Relaxed) == 0 {
+        let _ = FIRST_FRAME.set(std::time::Instant::now());
+    }
     poll_key();
     if size() == Size::Small {
         super::painted::frame(PRESENTS.load(Ordering::Relaxed));

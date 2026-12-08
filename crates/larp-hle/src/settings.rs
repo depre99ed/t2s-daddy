@@ -27,6 +27,7 @@ mod position;
 mod profiles;
 mod runner;
 mod share;
+mod strip;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

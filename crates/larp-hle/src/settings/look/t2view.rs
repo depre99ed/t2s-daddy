@@ -51,6 +51,10 @@ fn badges(s: &State, item: Item) -> Vec<(String, Tone)> {
             vec![fixed("LARP_CONTROLS")]
         }
         Item::MouseKeyboard => vec![now()],
+        Item::StripItem(_) if super::super::strip::fixed(super::super::strip::ITEMS_VAR) => vec![fixed(super::super::strip::ITEMS_VAR)],
+        Item::StripColour(c) if super::super::strip::fixed(c.var()) => vec![fixed(c.var())],
+        Item::StripOpacity if super::super::strip::fixed(super::super::strip::OPACITY_VAR) => vec![fixed(super::super::strip::OPACITY_VAR)],
+        Item::StripItem(_) | Item::StripColour(_) | Item::StripOpacity => vec![now()],
         Item::Runner(i) => {
             let mut b = vec![next()];
             if super::super::runner::OPTIONS[i].experimental {
@@ -134,6 +138,9 @@ fn menu_view(s: &State) -> MenuView {
                     // Stepped by left and right: its arrows, unless the environment fixes it.
                     (Some(Item::Offset(_)), _) => (T2Control::Choice { many: !*dim }, value.clone(), None),
                     (Some(Item::SaveLast), _) => (T2Control::Info, value.clone(), None),
+                    // Stepped by left and right like the offsets.
+                    (Some(Item::StripOpacity), _) => (T2Control::Choice { many: !*dim }, value.clone(), None),
+                    (_, Control::Swatch(colour)) => (T2Control::Swatch { colour: *colour }, value.clone(), None),
                     (_, Control::Switch(on)) => (T2Control::Switch(*on), value.clone(), None),
                     (_, Control::Choice) => (T2Control::Choice { many: values.len() > 1 && !*dim }, value.clone(), None),
                 };
@@ -162,9 +169,32 @@ fn menu_view(s: &State) -> MenuView {
     let hints = if s.menu.rebind.is_some() {
         // Waiting for the new key: Escape (or B) cancels; the note says Delete unbinds.
         vec![(Key::Back, t("t2.hint.cancel").to_owned())]
+    } else if s.menu.typing.is_some() {
+        // A colour's code being typed: Enter takes it, Escape gives up.
+        vec![(Key::Confirm, t("t2.hint.confirm").to_owned()), (Key::Back, t("t2.hint.cancel").to_owned())]
+    } else if matches!(item, Some(Item::StripItem(_))) && choosing.is_none() {
+        // A figure: Enter or left/right shows or hides it; with Shift or a trigger it moves.
+        vec![
+            (Key::Confirm, t("t2.hint.show_hide").to_owned()),
+            (Key::Step, t("t2.hint.move").to_owned()),
+            (Key::Back, t("t2.hint.close").to_owned()),
+            (Key::Reset, t("t2.hint.default").to_owned()),
+        ]
+    } else if matches!(item, Some(Item::StripColour(_))) && s.menu.look.pad && choosing.is_none() {
+        vec![
+            (Key::Confirm, t("t2.hint.select").to_owned()),
+            (Key::Back, t("t2.hint.close").to_owned()),
+            (Key::Reset, t("t2.hint.default").to_owned()),
+        ]
+    } else if matches!(item, Some(Item::StripColour(_))) && choosing.is_none() {
+        vec![
+            (Key::Confirm, t("t2.hint.type_code").to_owned()),
+            (Key::Back, t("t2.hint.close").to_owned()),
+            (Key::Reset, t("t2.hint.default").to_owned()),
+        ]
     } else if choosing.is_some() {
         vec![(Key::Move, t("t2.hint.browse").to_owned()), (Key::Confirm, t("t2.hint.confirm").to_owned()), (Key::Back, t("t2.hint.cancel").to_owned())]
-    } else if matches!(item, Some(Item::Offset(_))) {
+    } else if matches!(item, Some(Item::Offset(_) | Item::StripOpacity)) {
         // A stepped row: Enter does nothing there; Shift or a trigger takes ten steps at a time.
         vec![
             (Key::Step, t("t2.hint.coarse").to_owned()),

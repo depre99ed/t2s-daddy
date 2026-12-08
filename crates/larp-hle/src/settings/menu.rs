@@ -12,7 +12,7 @@ use larp_game::settings::{Target, When};
 
 use crate::modules::gameinput::mouse;
 
-use super::{Pick, QUEUED, State, save, share, state};
+use super::{Pick, QUEUED, State, save, share, state, strip};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -75,8 +75,13 @@ pub(super) struct Menu {
     open: bool,
     /// While waiting for the user to press a key to rebind.
     pub(super) rebind: Option<Rebind>,
-    /// Ignore navigation keys until all keys are released after a rebind finishes.
+    /// Ignore navigation keys until all keys are released after a rebind (or a colour's code)
+    /// finishes.
     rebind_swallow: bool,
+    /// A colour of the F9 strip being typed as a hex code (the keyboard's way to give any colour).
+    pub(super) typing: Option<strip::Typing>,
+    /// The keyboard's keys held at the last poll (a key typed counts once, at its press).
+    vks: Vec<u8>,
     /// After the import's file dialog closed: the menu and the title get no
     /// input until every key has been up this long (the dialog's Enter / Esc
     /// may still be down, or its focus not yet back).
@@ -215,6 +220,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    let vks_before = std::mem::replace(&mut s.menu.vks, raw_vks.to_vec());
     // A panel size chosen by F9 (on another thread) or the menu: kept for the next start.
     if let Some(size) = larp_gpu::overlay::perf::take_chosen() {
         super::extra::keep_panel(s, size);
@@ -305,6 +311,51 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
+    // A colour's code being typed: every key goes to it; Enter takes it, Escape (or B) gives up.
+    if s.menu.open
+        && let Some(mut typing) = s.menu.typing.take()
+    {
+        let pad_back = held & BACK != 0 && s.menu.held & BACK == 0 && raw_vks.is_empty();
+        s.menu.held = held;
+        let fresh: Vec<u8> = raw_vks.iter().copied().filter(|vk| !vks_before.contains(vk)).collect();
+        let mut ended = pad_back;
+        let mut changed = pad_back;
+        if pad_back {
+            s.menu.note = Some(larp_core::i18n::text("look.strip.typing_cancelled").to_owned());
+        }
+        for vk in fresh {
+            if ended {
+                break;
+            }
+            match strip::type_key(&mut typing, vk) {
+                strip::Typed::Edited => changed = true,
+                strip::Typed::Nothing => {}
+                strip::Typed::Cancelled => {
+                    s.menu.note = Some(larp_core::i18n::text("look.strip.typing_cancelled").to_owned());
+                    (ended, changed) = (true, true);
+                }
+                strip::Typed::Done(rgb) => {
+                    if let Some(c) = typing.colour {
+                        strip::set_colour(s, c, Some(rgb));
+                    }
+                    let code = larp_gpu::overlay::panels::colour_text(rgb);
+                    s.menu.note = Some(larp_core::i18n::format("look.strip.typed", &[&code]));
+                    (ended, changed) = (true, true);
+                }
+            }
+        }
+        if ended {
+            // (The Enter or Escape that ended it does nothing more once let go.)
+            s.menu.rebind_swallow = true;
+        } else {
+            s.menu.typing = Some(typing);
+        }
+        if changed {
+            show(s);
+        }
+        return true;
+    }
+
     if s.menu.open && s.menu.rebind_swallow {
         if !anything {
             s.menu.rebind_swallow = false;
@@ -387,6 +438,7 @@ pub(super) fn close(s: &mut State) {
     super::set_menu_open(false);
     s.menu.rebind = None;
     s.menu.rebind_swallow = false;
+    s.menu.typing = None;
     s.menu.dialog_release = None;
     mouse::set_capturing_rebind(false);
     s.menu.repeat = None;

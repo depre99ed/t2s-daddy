@@ -26,6 +26,7 @@ use crate::modules::gameinput::mouse::{self, AutoCenterMode, ControlsImport, Pro
 
 use super::extra::{self, STARTS, Store};
 use super::position::{self, Axis};
+use super::strip;
 use super::{LAYER_KEYS, Pick, State, look, menu, parse as parse_choice, save};
 
 /// The columns a note's path is cut to (the menu's note is one line).
@@ -108,6 +109,10 @@ pub(super) fn snapshot(s: &State) -> Vec<Entry> {
     for axis in [Axis::X, Axis::Y] {
         let kept = menu::value(s, axis.key()).map_or(0, |v| larp_gpu::overlay::panels::offset_of(&v));
         out.push(entry(MENU_SECTION, axis.key(), kept.to_string()));
+    }
+    // The F9 strip's figures and colours, as it shows them.
+    for (key, value) in strip::kept() {
+        out.push(entry(MENU_SECTION, key, value));
     }
     let profile = mouse::profile();
     out.push(entry(CONTROLS_SECTION, "profile", profile.as_str()));
@@ -200,6 +205,9 @@ pub(super) enum MenuSet {
     Console { series_s: bool },
     /// The performance panel's offset from its anchor, in pixels of a 1080-row output.
     Offset(Axis, i32),
+    /// One of the F9 strip's keys (`panel_items`, `panel_bg`, `panel_bg_opacity`, `panel_text`),
+    /// its value as the file keeps it.
+    Strip(&'static str, String),
 }
 
 /// An offset as an export writes it (`-120`, `+24`, `8px`), within what the panels take.
@@ -296,6 +304,13 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
                     "series-x" => plan.menu.push(MenuSet::Console { series_s: false }),
                     _ => bad(&mut plan),
                 },
+                key @ ("panel_items" | "panel_bg" | "panel_bg_opacity" | "panel_text") => {
+                    let key = strip::KEYS.iter().copied().find(|k| *k == key).unwrap_or("panel_items");
+                    match larp_gpu::overlay::panels::clean(key, &l.value) {
+                        Some(v) => plan.menu.push(MenuSet::Strip(key, v)),
+                        None => bad(&mut plan),
+                    }
+                }
                 key @ ("panel_x" | "panel_y") => match offset_value(&l.value) {
                     Some(px) => plan.menu.push(MenuSet::Offset(if key == "panel_x" { Axis::X } else { Axis::Y }, px)),
                     None => bad(&mut plan),
@@ -416,6 +431,14 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
                     menu::switch_console(s);
                     restart = true;
                 }
+            }
+            MenuSet::Strip(key, value) => {
+                let var = format!("LARP_{}", key.to_ascii_uppercase());
+                if strip::fixed(&var) {
+                    plan.skipped.push((format!("{MENU_SECTION}.{key}"), format!("fixed by {var} in the environment")));
+                    continue;
+                }
+                strip::set_kept(s, key, &value);
             }
             MenuSet::Offset(axis, px) => {
                 if position::fixed(axis) {

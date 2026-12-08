@@ -10,6 +10,7 @@ pub mod notice;
 pub(crate) mod power;
 pub(crate) mod progress;
 pub(crate) mod stats;
+pub(crate) mod system;
 pub mod text;
 mod tokens;
 
@@ -127,8 +128,10 @@ pub fn write_png(path: &std::path::Path, w: u32, h: u32, rgb: &[[u8; 3]]) -> std
     std::fs::write(path, png)
 }
 
-/// The F9 strip painted for an output `height` high at the panels' size `scale` (1: 100 %): its
-/// size and pixels.
+/// The F9 strip painted for an output `height` high at the panels' size `scale` (1: 100 %), with
+/// sample figures: the default figures on the default background, or `items` (names as
+/// `panel_items` has them) on `bg` (`#rrggbb` or `none`) at `bg_opacity` percent in `text`'s
+/// colour. Its size and pixels.
 #[allow(clippy::too_many_arguments)]
 pub fn stats_preview(
     fps: f64,
@@ -139,6 +142,7 @@ pub fn stats_preview(
     generated: Option<(u32, f64)>,
     height: u32,
     scale: f32,
+    look: Option<(&str, &str, u8, &str)>,
 ) -> (u32, u32, Vec<[u8; 4]>) {
     let f = stats::Figures {
         fps,
@@ -148,9 +152,21 @@ pub fn stats_preview(
         busy: Some(busy),
         watts: Some(watts),
         vram: Some(vram),
-        detail: true,
+        gpu_temp: Some(64.0),
+        cpu: Some(23.0),
+        ram: Some(11_200_000_000),
+        clock: Some("21:37".into()),
+        session: Some(system::played(std::time::Duration::from_secs(65 * 60))),
     };
-    stats::paint(&f, height, scale)
+    let look = match look {
+        None => stats::Look::default(),
+        Some((items, bg, bg_opacity, text)) => stats::Look {
+            items: super::panels::items_of(items),
+            bg: super::panels::bg_of(bg).map(|c| (c, f32::from(bg_opacity.min(100)) / 100.0)),
+            text: super::panels::colour_of(text).unwrap_or(super::panels::DEFAULT_TEXT),
+        },
+    };
+    stats::paint(&f, &look, height, scale)
 }
 
 /// Where the overlay puts the F9 strip, `size` large, on an output `output` large, for the anchor

@@ -703,7 +703,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 12] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 9] = [
         ("controls", "LARP_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
             "pad" => Some("pad"),
@@ -727,26 +727,6 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("advisor", "LARP_NO_ADVISOR", |v| (v == "0").then_some("1")),
         ("stretch", "LARP_STRETCH", |v| (v == "1").then_some("1")),
         ("display_mode", "LARP_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
-        ("panel_opacity", "LARP_PANEL_OPACITY", |v| match v {
-            "0" => Some("0"),
-            "25" => Some("25"),
-            "75" => Some("75"),
-            "100" => Some("100"),
-            _ => None,
-        }),
-        ("panel_small_detail", "LARP_PANEL_SMALL_DETAIL", |v| (v == "0").then_some("0")),
-        ("panel_color", "LARP_PANEL_COLOR", |v| match v {
-            "plum" => Some("plum"),
-            "graphite" => Some("graphite"),
-            "navy" => Some("navy"),
-            "petrol" => Some("petrol"),
-            "forest" => Some("forest"),
-            "wine" => Some("wine"),
-            "violet" => Some("violet"),
-            "brown" => Some("brown"),
-            "midnight" => Some("midnight"),
-            _ => None,
-        }),
     ];
     for (key, var, to) in vars {
         if std::env::var_os(var).is_some() {
@@ -759,18 +739,28 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             println!("settings       menu: {var}={to}");
         }
     }
-    // The performance panel's place and size: its anchor (a corner's name of before included),
-    // its offset from there and its size, each as the panels read it back.
+    // The F9 strip's place and size (its anchor, a corner's name of before included, its offset
+    // from there and its size), its figures and its colours, each as the strip reads it back.
+    // A file of before that hid the strip's detail (`panel_small_detail = 0`) and names no
+    // figures shows the frame rates alone.
+    let strip_value = |key: &str| match key {
+        "panel_items" => value(key).or_else(|| (value("panel_small_detail").as_deref() == Some("0")).then(|| "fps,fg".to_owned())),
+        _ => value(key),
+    };
     for (key, var) in [
         ("panel_corner", "LARP_PANEL_CORNER"),
         ("panel_x", "LARP_PANEL_X"),
         ("panel_y", "LARP_PANEL_Y"),
         ("panel_scale", "LARP_PANEL_SCALE"),
+        ("panel_items", "LARP_PANEL_ITEMS"),
+        ("panel_bg", "LARP_PANEL_BG"),
+        ("panel_bg_opacity", "LARP_PANEL_BG_OPACITY"),
+        ("panel_text", "LARP_PANEL_TEXT"),
     ] {
         if std::env::var_os(var).is_some() {
             continue;
         }
-        if let Some(to) = value(key).and_then(|v| larp_gpu::overlay::panels::start_value(key, &v)) {
+        if let Some(to) = strip_value(key).and_then(|v| larp_gpu::overlay::panels::start_value(key, &v)) {
             // SAFETY: at the start, before any thread of ours reads the environment.
             unsafe { std::env::set_var(var, &to) };
             larp_hle::settings::set_by_menu(var);

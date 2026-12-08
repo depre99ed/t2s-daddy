@@ -1,57 +1,214 @@
-//! How the performance panels look, from the settings menu (live) or the
-//! start (`LARP_PANEL_*`, set by `larp run` from the menu's file): where the
-//! small and medium panels sit (one of nine anchors, and an offset from it),
-//! how large the small one is, how dark the shade behind the panels is, and
-//! which of their parts show.
+//! How the F9 strip looks, from the settings menu (live) or the start (`LARP_PANEL_*`, set by
+//! `T2sDaddy run` from the menu's file, `menu_style.ini`): where it sits (one of nine anchors, and
+//! an offset from it), how large it is, which figures it shows and in which order
+//! (`panel_items`), its background (`panel_bg`, `panel_bg_opacity`) and its text's colour
+//! (`panel_text`). The keys and values are the launcher's too (its `contrat-menu.md`).
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
-/// A part of the panels that can be hidden.
+/// A figure the strip can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    /// The frame time and the 1 % low after the rate (small).
-    SmallDetail = 0,
+pub enum Item {
+    /// The title's frame rate.
+    Fps,
+    /// The rate shown with frame generation (only while it runs).
+    Fg,
+    /// The frame time.
+    Ms,
+    /// The 1 % low.
+    Low1,
+    /// How busy the card is.
+    Gpu,
+    /// The card's draw.
+    Watts,
+    /// The card's memory in use and its budget.
+    Vram,
+    /// The card's temperature.
+    GpuTemp,
+    /// The game process's share of the processor.
+    Cpu,
+    /// The game process's memory (its working set).
+    Ram,
+    /// The local time.
+    Clock,
+    /// The time played since the player got in the world.
+    Session,
 }
 
-/// Each part's start variable and key in the menu's file.
-pub const PARTS: [(Part, &str); 1] = [(Part::SmallDetail, "panel_small_detail")];
-
-const UNREAD: u32 = u32::MAX;
-/// The hidden parts, a bit each ([`UNREAD`] until the start was read).
-static HIDDEN: AtomicU32 = AtomicU32::new(UNREAD);
-/// The anchor, an index into [`ANCHORS`] (`u8::MAX` unread).
-static CORNER: AtomicU8 = AtomicU8::new(u8::MAX);
-/// The shade's strength in percent (`u8::MAX` unread).
-static OPACITY: AtomicU8 = AtomicU8::new(u8::MAX);
-/// The background's colour, an index into [`COLOURS`] (`u8::MAX` unread).
-static COLOUR: AtomicU8 = AtomicU8::new(u8::MAX);
-
-/// The background's colours by their keys in the menu's file, black first (the default); each at
-/// its corners (top left, top right, bottom left, bottom right): a little lighter at the top right.
-pub const COLOURS: [(&str, [[f32; 3]; 4]); 10] = [
-    ("black", [[0.0, 0.0, 0.0], [22.0, 22.0, 26.0], [0.0, 0.0, 0.0], [8.0, 8.0, 10.0]]),
-    ("plum", [[90.0, 46.0, 99.0], [146.0, 77.0, 138.0], [69.0, 36.0, 86.0], [91.0, 37.0, 101.0]]),
-    ("graphite", [[38.0, 40.0, 44.0], [62.0, 65.0, 70.0], [30.0, 32.0, 35.0], [44.0, 46.0, 50.0]]),
-    ("navy", [[14.0, 24.0, 58.0], [32.0, 52.0, 104.0], [10.0, 18.0, 44.0], [18.0, 30.0, 70.0]]),
-    ("petrol", [[8.0, 50.0, 60.0], [18.0, 88.0, 100.0], [6.0, 38.0, 46.0], [10.0, 58.0, 68.0]]),
-    ("forest", [[16.0, 52.0, 30.0], [34.0, 90.0, 52.0], [12.0, 40.0, 22.0], [20.0, 58.0, 34.0]]),
-    ("wine", [[76.0, 14.0, 30.0], [124.0, 30.0, 52.0], [58.0, 10.0, 22.0], [86.0, 18.0, 34.0]]),
-    ("violet", [[52.0, 26.0, 96.0], [90.0, 52.0, 150.0], [40.0, 18.0, 76.0], [60.0, 30.0, 106.0]]),
-    ("brown", [[64.0, 40.0, 22.0], [104.0, 70.0, 42.0], [50.0, 30.0, 16.0], [72.0, 46.0, 26.0]]),
-    ("midnight", [[10.0, 12.0, 30.0], [26.0, 30.0, 64.0], [6.0, 8.0, 22.0], [14.0, 16.0, 38.0]]),
+/// Every figure by its name in the menu's file, in the menu's order.
+pub const ITEMS: [(Item, &str); 12] = [
+    (Item::Fps, "fps"),
+    (Item::Fg, "fg"),
+    (Item::Ms, "ms"),
+    (Item::Low1, "low1"),
+    (Item::Gpu, "gpu"),
+    (Item::Watts, "watts"),
+    (Item::Vram, "vram"),
+    (Item::GpuTemp, "gpu_temp"),
+    (Item::Cpu, "cpu"),
+    (Item::Ram, "ram"),
+    (Item::Clock, "clock"),
+    (Item::Session, "session"),
 ];
 
-/// The background's colour at its corners.
-pub fn background() -> [[f32; 3]; 4] {
-    let mut i = COLOUR.load(Ordering::Relaxed);
-    if i == u8::MAX {
-        let wanted = var("panel_color").unwrap_or_default();
-        i = COLOURS.iter().position(|c| c.0 == wanted.trim()).unwrap_or(0) as u8;
-        COLOUR.store(i, Ordering::Relaxed);
+/// The figures shown when the file names none: the strip as it always was.
+pub const DEFAULT_ITEMS: [Item; 7] = [Item::Fps, Item::Fg, Item::Ms, Item::Low1, Item::Gpu, Item::Watts, Item::Vram];
+
+impl Item {
+    /// Its name in the menu's file.
+    pub fn name(self) -> &'static str {
+        ITEMS.iter().find(|(i, _)| *i == self).map_or("", |(_, n)| n)
     }
-    COLOURS[usize::from(i).min(COLOURS.len() - 1)].1
+
+    /// The figure a name in the menu's file stands for.
+    pub fn of(name: &str) -> Option<Item> {
+        let n = name.trim().to_ascii_lowercase();
+        ITEMS.iter().find(|(_, k)| *k == n).map(|(i, _)| *i)
+    }
 }
 
+/// The figures a value of `panel_items` names, in its order, each once; [`DEFAULT_ITEMS`] when it
+/// names none (unknown names are passed over).
+pub fn items_of(value: &str) -> Vec<Item> {
+    let mut out = Vec::new();
+    for item in value.split(',').filter_map(Item::of) {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    if out.is_empty() { DEFAULT_ITEMS.to_vec() } else { out }
+}
+
+/// `items` as `panel_items` keeps them.
+pub fn items_text(items: &[Item]) -> String {
+    items.iter().map(|i| i.name()).collect::<Vec<_>>().join(",")
+}
+
+/// The figures shown, in their order (`None`: not read yet).
+static ITEMS_SHOWN: Mutex<Option<Vec<Item>>> = Mutex::new(None);
+
+/// The figures the strip shows, in their order.
+pub fn items() -> Vec<Item> {
+    let mut held = ITEMS_SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    held.get_or_insert_with(|| var("panel_items").map_or_else(|| DEFAULT_ITEMS.to_vec(), |v| items_of(&v))).clone()
+}
+
+/// A colour as the menu's file has it (`#RRGGBB`, the `#` and the case optional).
+pub fn colour_of(value: &str) -> Option<[u8; 3]> {
+    let v = value.trim();
+    let v = v.strip_prefix('#').unwrap_or(v);
+    if v.len() != 6 || !v.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&v[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// A colour as the menu's file keeps it: `#rrggbb`.
+pub fn colour_text(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+/// The palette the menu and the launcher offer, by the message key of each name.
+pub const PALETTE: [(&str, [u8; 3]); 12] = [
+    ("look.palette.white", [0xf2, 0xf3, 0xf5]),
+    ("look.palette.grey", [0x9a, 0xa0, 0xa6]),
+    ("look.palette.black", [0x0b, 0x0b, 0x0c]),
+    ("look.palette.dark_grey", [0x16, 0x18, 0x1d]),
+    ("look.palette.pink", [0xff, 0x3d, 0x8b]),
+    ("look.palette.red", [0xf0, 0x5d, 0x5e]),
+    ("look.palette.orange", [0xff, 0x8a, 0x3d]),
+    ("look.palette.yellow", [0xe8, 0xb5, 0x4a]),
+    ("look.palette.green", [0x4c, 0xc3, 0x8a]),
+    ("look.palette.cyan", [0x3d, 0xd6, 0xe8]),
+    ("look.palette.blue", [0x4c, 0x8d, 0xff]),
+    ("look.palette.violet", [0xa9, 0x70, 0xff]),
+];
+
+/// The background's colour by default (`#16181d`), its strength (85 %) and the text's (`#f2f3f5`).
+pub const DEFAULT_BG: [u8; 3] = [0x16, 0x18, 0x1d];
+pub const DEFAULT_BG_OPACITY: u8 = 85;
+pub const DEFAULT_TEXT: [u8; 3] = [0xf2, 0xf3, 0xf5];
+
+/// A colour kept in an atomic: `0x00RRGGBB`, [`NO_BG`] for no background, [`UNREAD`] until read.
+const NO_BG: u32 = 0x0100_0000;
+const UNREAD: u32 = u32::MAX;
+static BG: AtomicU32 = AtomicU32::new(UNREAD);
+static TEXT: AtomicU32 = AtomicU32::new(UNREAD);
+/// The background's strength in percent (`u8::MAX` unread).
+static BG_OPACITY: AtomicU8 = AtomicU8::new(u8::MAX);
+
+fn packed(rgb: [u8; 3]) -> u32 {
+    u32::from(rgb[0]) << 16 | u32::from(rgb[1]) << 8 | u32::from(rgb[2])
+}
+
+fn unpacked(v: u32) -> [u8; 3] {
+    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+}
+
+/// A value of `panel_bg`: `none` (no background) or a colour; the default for anything else.
+pub fn bg_of(value: &str) -> Option<[u8; 3]> {
+    if value.trim().eq_ignore_ascii_case("none") { None } else { Some(colour_of(value).unwrap_or(DEFAULT_BG)) }
+}
+
+/// A value of `panel_bg_opacity`: 0 to 100 (a `%` after it read too); the default for anything else.
+pub fn bg_opacity_of(value: &str) -> u8 {
+    let v = value.trim();
+    v.strip_suffix('%').unwrap_or(v).trim().parse::<u32>().map_or(DEFAULT_BG_OPACITY, |p| p.min(100) as u8)
+}
+
+/// The strip's background: its colour, or none.
+pub fn bg() -> Option<[u8; 3]> {
+    let mut v = BG.load(Ordering::Relaxed);
+    if v == UNREAD {
+        v = match var("panel_bg").map_or(Some(DEFAULT_BG), |s| bg_of(&s)) {
+            Some(rgb) => packed(rgb),
+            None => NO_BG,
+        };
+        BG.store(v, Ordering::Relaxed);
+    }
+    (v != NO_BG).then(|| unpacked(v))
+}
+
+/// How solid the strip's background is, 0 to 100.
+pub fn bg_opacity() -> u8 {
+    let mut p = BG_OPACITY.load(Ordering::Relaxed);
+    if p == u8::MAX {
+        p = var("panel_bg_opacity").map_or(DEFAULT_BG_OPACITY, |v| bg_opacity_of(&v));
+        BG_OPACITY.store(p, Ordering::Relaxed);
+    }
+    p
+}
+
+/// The strip's text colour.
+pub fn text() -> [u8; 3] {
+    let mut v = TEXT.load(Ordering::Relaxed);
+    if v == UNREAD {
+        v = packed(var("panel_text").and_then(|s| colour_of(&s)).unwrap_or(DEFAULT_TEXT));
+        TEXT.store(v, Ordering::Relaxed);
+    }
+    unpacked(v)
+}
+
+/// The figures, background and text of the strip as the menu's file keeps them, a value each,
+/// written the one way (`#rrggbb`, figures by their names): none for a value that is not one of
+/// the key's, or a key that is not one of these.
+pub fn clean(key: &str, value: &str) -> Option<String> {
+    match key {
+        "panel_items" => {
+            let names: Vec<&str> = value.split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
+            names.iter().all(|n| Item::of(n).is_some()).then(|| items_text(&items_of(value))).filter(|_| !names.is_empty())
+        }
+        "panel_bg" if value.trim().eq_ignore_ascii_case("none") => Some("none".to_owned()),
+        "panel_bg" | "panel_text" => colour_of(value).map(colour_text),
+        "panel_bg_opacity" => {
+            let v = value.trim();
+            v.strip_suffix('%').unwrap_or(v).trim().parse::<u32>().ok().filter(|p| *p <= 100).map(|p| p.to_string())
+        }
+        _ => None,
+    }
+}
 
 fn var(key: &str) -> Option<String> {
     std::env::var(format!("LARP_{}", key.to_ascii_uppercase())).ok().filter(|v| !v.trim().is_empty())
@@ -92,31 +249,8 @@ pub fn anchor_of(value: &str) -> Option<usize> {
     })
 }
 
-fn opacity_of(value: &str) -> u8 {
-    value.trim().parse::<u32>().map_or(50, |p| p.min(100) as u8)
-}
-
-fn off(value: &str) -> bool {
-    matches!(value.trim(), "0" | "off" | "false")
-}
-
-fn hidden() -> u32 {
-    let h = HIDDEN.load(Ordering::Acquire);
-    if h != UNREAD {
-        return h;
-    }
-    let read = PARTS.iter().fold(0, |acc, (part, key)| match var(key) {
-        Some(v) if off(&v) => acc | 1 << *part as u32,
-        _ => acc,
-    });
-    let _ = HIDDEN.compare_exchange(UNREAD, read, Ordering::AcqRel, Ordering::Acquire);
-    HIDDEN.load(Ordering::Acquire)
-}
-
-/// Whether `part` shows.
-pub fn shows(part: Part) -> bool {
-    hidden() & 1 << part as u32 == 0
-}
+/// The anchor, an index into [`ANCHORS`] (`u8::MAX` unread).
+static CORNER: AtomicU8 = AtomicU8::new(u8::MAX);
 
 /// The anchor: its column (0 left, 1 centre, 2 right) and its row (0 top, 1 middle, 2 bottom).
 pub fn anchor() -> (u8, u8) {
@@ -161,16 +295,6 @@ pub fn offset() -> (i32, i32) {
     (read(0), read(1))
 }
 
-/// The shade's strength behind the panels, 0 to 1.
-pub fn opacity() -> f32 {
-    let mut p = OPACITY.load(Ordering::Relaxed);
-    if p == u8::MAX {
-        p = var("panel_opacity").map_or(50, |v| opacity_of(&v));
-        OPACITY.store(p, Ordering::Relaxed);
-    }
-    f32::from(p) / 100.0
-}
-
 /// The panels' size and their letters' size, in percent (`u8::MAX` unread).
 static SCALE: AtomicU8 = AtomicU8::new(u8::MAX);
 
@@ -208,27 +332,31 @@ pub fn set(key: &str, value: &str) -> bool {
         "panel_corner" => CORNER.store(anchor_of(value).unwrap_or(0) as u8, Ordering::Relaxed),
         "panel_x" => OFFSETS[0].store(offset_of(value), Ordering::Relaxed),
         "panel_y" => OFFSETS[1].store(offset_of(value), Ordering::Relaxed),
-        "panel_opacity" => OPACITY.store(opacity_of(value), Ordering::Relaxed),
         "panel_scale" => SCALE.store(scale_of(value) as u8, Ordering::Relaxed),
-        "panel_color" => COLOUR.store(COLOURS.iter().position(|c| c.0 == value.trim()).unwrap_or(0) as u8, Ordering::Relaxed),
-        _ => {
-            let Some(&(part, _)) = PARTS.iter().find(|(_, k)| *k == key) else { return false };
-            let bit = 1 << part as u32;
-            let now = hidden();
-            let _ = HIDDEN.compare_exchange(now, if off(value) { now | bit } else { now & !bit }, Ordering::AcqRel, Ordering::Acquire);
-        }
+        "panel_items" => *ITEMS_SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(items_of(value)),
+        "panel_bg" => BG.store(bg_of(value).map_or(NO_BG, packed), Ordering::Relaxed),
+        "panel_bg_opacity" => BG_OPACITY.store(bg_opacity_of(value), Ordering::Relaxed),
+        "panel_text" => TEXT.store(packed(colour_of(value).unwrap_or(DEFAULT_TEXT)), Ordering::Relaxed),
+        _ => return false,
     }
     true
 }
 
-/// The value `larp run` puts in the environment (`LARP_` and the key in capitals) for a value of
-/// the panels' place or size in the menu's file, as the panels read it back: none for the
-/// default, or for a key that is not one of these.
+/// The value `T2sDaddy run` puts in the environment (`LARP_` and the key in capitals) for a value
+/// of the strip's place, size, figures or colours in the menu's file, as the strip reads it back:
+/// none for the default, or for a key that is not one of these.
 pub fn start_value(key: &str, value: &str) -> Option<String> {
     match key {
         "panel_corner" => anchor_of(value).filter(|&i| i != 0).map(|i| ANCHORS[i].to_owned()),
         "panel_x" | "panel_y" => Some(offset_of(value)).filter(|&o| o != 0).map(|o| o.to_string()),
         "panel_scale" => Some(scale_of(value)).filter(|&p| p != 100).map(|p| p.to_string()),
+        "panel_items" => Some(items_of(value)).filter(|i| i[..] != DEFAULT_ITEMS[..]).map(|i| items_text(&i)),
+        "panel_bg" => match bg_of(value) {
+            None => Some("none".to_owned()),
+            Some(rgb) => (rgb != DEFAULT_BG).then(|| colour_text(rgb)),
+        },
+        "panel_bg_opacity" => Some(bg_opacity_of(value)).filter(|&p| p != DEFAULT_BG_OPACITY).map(|p| p.to_string()),
+        "panel_text" => colour_of(value).filter(|&c| c != DEFAULT_TEXT).map(colour_text),
         _ => None,
     }
 }
@@ -370,7 +498,7 @@ mod tests {
         assert_eq!(start_value("panel_scale", "150").as_deref(), Some("150"));
         assert_eq!(start_value("panel_scale", "100"), None);
         assert_eq!(start_value("panel_scale", "500").as_deref(), Some("200"));
-        assert_eq!(start_value("panel_opacity", "25"), None, "not one of the place's or size's");
+        assert_eq!(start_value("panel_opacity", "25"), None, "not one of the strip's");
     }
 
     /// The four corners stand where the corner's row put them; the middles are centred; an offset
@@ -435,5 +563,55 @@ mod tests {
         }
         // From the top left at 1080p the box goes 16 pixels left and up, and to the far edges.
         assert_eq!(limits((0, 0), (300, 40), (1920, 1080), 16), [(-16, 1604), (-16, 1024)]);
+    }
+
+    /// The figures are read by their names, in their order, each once; none known: the default.
+    #[test]
+    fn the_figures_are_read_in_their_order() {
+        assert_eq!(items_of("fps,cpu, RAM ,clock,fps,bogus"), [Item::Fps, Item::Cpu, Item::Ram, Item::Clock]);
+        assert_eq!(items_of(""), DEFAULT_ITEMS);
+        assert_eq!(items_of("nothing"), DEFAULT_ITEMS);
+        assert_eq!(items_text(&DEFAULT_ITEMS), "fps,fg,ms,low1,gpu,watts,vram");
+        for (item, name) in ITEMS {
+            assert_eq!(Item::of(name), Some(item));
+            assert_eq!(item.name(), name);
+        }
+        assert_eq!(start_value("panel_items", "fps,fg,ms,low1,gpu,watts,vram"), None, "the default is not put");
+        assert_eq!(start_value("panel_items", "session,fps").as_deref(), Some("session,fps"));
+    }
+
+    /// The colours are `#RRGGBB` (the `#` and the case optional), the background may be `none`,
+    /// its strength 0 to 100; anything else is the default.
+    #[test]
+    fn the_colours_and_the_strength_are_read_as_the_contract_says() {
+        assert_eq!(colour_of("#FF3D8B"), Some([0xff, 0x3d, 0x8b]));
+        assert_eq!(colour_of("ff3d8b"), Some([0xff, 0x3d, 0x8b]));
+        assert_eq!(colour_of("#ff3d8"), None);
+        assert_eq!(colour_of("pink"), None);
+        assert_eq!(colour_text([0xff, 0x3d, 0x8b]), "#ff3d8b");
+        assert_eq!(bg_of("none"), None);
+        assert_eq!(bg_of(" NONE "), None);
+        assert_eq!(bg_of("#000000"), Some([0, 0, 0]));
+        assert_eq!(bg_of("purple"), Some(DEFAULT_BG));
+        assert_eq!(bg_opacity_of("40"), 40);
+        assert_eq!(bg_opacity_of("40 %"), 40);
+        assert_eq!(bg_opacity_of("150"), 100);
+        assert_eq!(bg_opacity_of("half"), DEFAULT_BG_OPACITY);
+        assert_eq!(start_value("panel_bg", "#16181D"), None);
+        assert_eq!(start_value("panel_bg", "none").as_deref(), Some("none"));
+        assert_eq!(start_value("panel_bg_opacity", "85"), None);
+        assert_eq!(start_value("panel_bg_opacity", "0").as_deref(), Some("0"));
+        assert_eq!(start_value("panel_text", "#F2F3F5"), None);
+        assert_eq!(start_value("panel_text", "#FF3D8B").as_deref(), Some("#ff3d8b"));
+        assert_eq!(clean("panel_items", "fps, cpu"), Some("fps,cpu".to_owned()));
+        assert_eq!(clean("panel_items", "fps,bogus"), None);
+        assert_eq!(clean("panel_bg", "None"), Some("none".to_owned()));
+        assert_eq!(clean("panel_text", "none"), None);
+        assert_eq!(clean("panel_bg_opacity", "101"), None);
+        // The palette's colours are the contract's, each once.
+        let mut seen: Vec<[u8; 3]> = PALETTE.iter().map(|p| p.1).collect();
+        seen.dedup();
+        assert_eq!(seen.len(), 12);
+        assert!(seen.contains(&DEFAULT_BG) && seen.contains(&DEFAULT_TEXT));
     }
 }

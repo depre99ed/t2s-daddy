@@ -641,6 +641,8 @@ impl Assist {
         }
         if self.in_game.is_none() && !runner.loading && view.playing.or(runner.player).unwrap_or(self.saw_save) {
             self.in_game = Some(now);
+            // The F9 strip's session time counts from here.
+            larp_gpu::overlay::perf::in_game();
             note!("in game");
             events::emit("session", &[("state", Field::Text("in_game"))]);
         }

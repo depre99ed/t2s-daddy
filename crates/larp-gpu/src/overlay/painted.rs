@@ -285,27 +285,30 @@ fn preview_snapshot(height: u32) -> Snapshot {
     }
 }
 
-/// The strip in T2's Daddy's look (`super::t2::stats`), with the card's figures read here, on the
-/// painting thread: its busy share (the frame line's), its draw (NVIDIA's library) and its memory
-/// (DXGI), the last two only with the strip's detail on.
+/// The strip in T2's Daddy's look (`super::t2::stats`), as the menu set it, with the figures
+/// read here, on the painting thread, and only those it shows: the card's busy share (the frame
+/// line's), its draw and temperature (NVIDIA's library), its memory (DXGI), the game's share of
+/// the processor and its memory (one system call each), the local time and the time played.
 fn t2_strip(s: &Snapshot) -> (u32, u32, Vec<[u8; 4]>) {
-    use super::panels::{self, Part};
-    let detail = panels::shows(Part::SmallDetail);
+    use super::panels::Item;
+    use super::t2::{power, system};
+    let look = super::t2::stats::Look::now();
+    let has = |item: Item| look.items.contains(&item);
     let figures = super::t2::stats::Figures {
         fps: s.fps,
         frame_ms: s.frame_ms,
         low1: s.counted.then_some(s.low1_fps),
         generated: (s.generation.0 > 1).then_some((s.generation.0, s.screen_fps)),
-        busy: if detail { super::perf::busy() } else { None },
-        watts: if detail { super::t2::power::watts() } else { None },
-        vram: if detail {
-            crate::host::host().and_then(|h| h.video_memory_groups()).map(|g| (g[0][1], g[0][0]))
-        } else {
-            None
-        },
-        detail,
+        busy: if has(Item::Gpu) { super::perf::busy() } else { None },
+        watts: if has(Item::Watts) { power::watts() } else { None },
+        vram: if has(Item::Vram) { crate::host::host().and_then(|h| h.video_memory_groups()).map(|g| (g[0][1], g[0][0])) } else { None },
+        gpu_temp: if has(Item::GpuTemp) { power::temperature() } else { None },
+        cpu: if has(Item::Cpu) { system::cpu() } else { None },
+        ram: if has(Item::Ram) { system::ram() } else { None },
+        clock: has(Item::Clock).then(system::clock),
+        session: if has(Item::Session) { super::perf::played().map(system::played) } else { None },
     };
-    super::t2::stats::paint(&figures, s.height, panels::scale())
+    super::t2::stats::paint(&figures, &look, s.height, super::panels::scale())
 }
 
 /// A painter for the overlay giving `strip`, if it was painted for that output.

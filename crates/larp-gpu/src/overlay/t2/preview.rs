@@ -193,7 +193,7 @@ fn hud(device: Device, range: String) -> MenuView {
 
 /// The F9 strip as the previews show it (sample figures), at the panels' size `scale`.
 fn strip(h: u32, scale: f32) -> (u32, u32, Vec<[u8; 4]>) {
-    super::stats_preview(41.0, 33.0, 97.0, 182.0, (9_900_000_000, 11_800_000_000), Some((2, 82.0)), h, scale)
+    super::stats_preview(41.0, 33.0, 97.0, 182.0, (9_900_000_000, 11_800_000_000), Some((2, 82.0)), h, scale, None)
 }
 
 fn out_dir() -> std::path::PathBuf {

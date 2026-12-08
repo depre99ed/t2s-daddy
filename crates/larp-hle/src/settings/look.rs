@@ -15,6 +15,7 @@ use crate::modules::gameinput::mouse;
 use super::State;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 use super::position::{self, Axis};
+use super::strip::{self, Colour};
 
 /// Where the cursor is in the menu.
 #[derive(Default)]
@@ -75,6 +76,12 @@ pub(super) enum Item {
     ControlsReset,
     /// The Standard FPS preset: crouch on Shift, sprint on Ctrl (two presses).
     StandardFps,
+    /// One of the F9 strip's figures, shown or not (`super::strip`).
+    StripItem(larp_gpu::overlay::panels::Item),
+    /// The F9 strip's background or text colour.
+    StripColour(Colour),
+    /// How solid the F9 strip's background is.
+    StripOpacity,
 }
 
 struct Section {
@@ -115,9 +122,9 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.hud",
         &[
             ("look.section.indicators", &["+advisor"]),
-            ("look.section.panels", &["+panel_shown", "+perf_overlay", "+panel_opacity", "+panel_color"]),
+            ("look.section.panels", &["+panel_shown", "+perf_overlay"]),
             ("look.section.panel_place", &["+panel_corner", "*panel_x", "*panel_y", "+panel_scale", "*panel_reset"]),
-            ("look.section.panel_small", &["+panel_small_detail"]),
+            ("look.section.strip", &["*strip_bg", "*strip_bg_opacity", "*strip_text", "*strip_items"]),
         ],
     ),
     (
@@ -196,6 +203,10 @@ fn tabs(s: &State) -> Vec<Tab> {
                                 "*binds" => (0..mouse::CONTROLS.len()).map(Item::Bind).collect(),
                                 "*controls_reset" => one(Item::ControlsReset),
                                 "*controls_fps" => one(Item::StandardFps),
+                                "*strip_bg" => one(Item::StripColour(Colour::Bg)),
+                                "*strip_text" => one(Item::StripColour(Colour::Text)),
+                                "*strip_bg_opacity" => one(Item::StripOpacity),
+                                "*strip_items" => strip::rows().into_iter().map(Item::StripItem).collect(),
                                 _ => {
                                     if let Some(key) = k.strip_prefix('+') {
                                         return super::extra::start(key).map(Item::Start).into_iter().collect();
@@ -284,6 +295,10 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
         Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
         Item::ControlsProfile => Some((mouse::Profile::ALL.len(), profile_index())),
+        Item::StripColour(c) if !strip::fixed(c.var()) => {
+            let choices = c.choices();
+            Some((choices.len(), choices.iter().position(|&x| x == strip::colour(c)).unwrap_or(0)))
+        }
         Item::Runner(i) => Some((super::runner::OPTIONS[i].values.len(), super::runner::wanted(i).unwrap_or(0))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
@@ -336,8 +351,12 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
         Item::Restart | Item::Export | Item::Import | Item::Profile(_) | Item::SaveNow | Item::SaveLast => {}
-        // (Switched, pressed or bound, not chosen from a list.)
-        Item::MouseKeyboard | Item::Bind(_) | Item::ControlsReset | Item::StandardFps => {}
+        Item::StripColour(c) => {
+            let choices = c.choices();
+            strip::set_colour(s, c, choices[to.min(choices.len() - 1)]);
+        }
+        // (Switched, pressed, bound or stepped, not chosen from a list.)
+        Item::MouseKeyboard | Item::Bind(_) | Item::ControlsReset | Item::StandardFps | Item::StripItem(_) | Item::StripOpacity => {}
         // (Stepped, not chosen from a list.)
         Item::Offset(_) | Item::PlaceReset => {}
     }
@@ -369,6 +388,18 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 {
                     s.menu.note = Some(super::runner::set(i, 0));
                 }
+            }
+            // The F9 strip's figures and colours too, where the tab has them.
+            if list.iter().any(|i| matches!(i, Item::StripItem(_))) && !strip::fixed(strip::ITEMS_VAR) {
+                strip::reset_items(s);
+            }
+            for c in [Colour::Bg, Colour::Text] {
+                if list.contains(&Item::StripColour(c)) && !strip::fixed(c.var()) {
+                    strip::set_colour(s, c, Some(if c == Colour::Bg { larp_gpu::overlay::panels::DEFAULT_BG } else { larp_gpu::overlay::panels::DEFAULT_TEXT }));
+                }
+            }
+            if list.contains(&Item::StripOpacity) && !strip::fixed(strip::OPACITY_VAR) {
+                strip::set_opacity(s, larp_gpu::overlay::panels::DEFAULT_BG_OPACITY);
             }
             s.menu.look.ask_reset = false;
         } else if act & BACK != 0 {
@@ -404,6 +435,14 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         s.menu.look.tab = (tab + 1) % n;
     } else if act & RESET_ALL != 0 {
         s.menu.look.ask_reset = true;
+    } else if act & CONFIRM != 0
+        && !s.menu.look.pad
+        && let Some(&Item::StripColour(c)) = list.get(at)
+        && !strip::fixed(c.var())
+    {
+        // On the keyboard, a colour's code is typed (a pad chooses from the palette's list).
+        s.menu.typing = Some(strip::Typing { colour: Some(c), digits: String::new() });
+        s.menu.note = Some(t("look.strip.typing").to_owned());
     } else if act & CONFIRM != 0
         && let Some((n, now)) = list.get(at).and_then(|i| values_of(s, i))
         && n > 2
@@ -454,7 +493,47 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     s.menu.note = Some(bind_default(i));
                 }
             }
-            Some(&(item @ (Item::ControlsReset | Item::StandardFps))) => {
+            Some(&Item::StripItem(_)) if strip::fixed(strip::ITEMS_VAR) => {
+                s.menu.note = Some(larp_core::i18n::format("look.start.fixed_by", &[&strip::ITEMS_VAR]));
+            }
+            Some(&Item::StripItem(item)) => {
+                if s.menu.coarse && act & (LEFT | RIGHT) != 0 {
+                    // Shift or a trigger with left or right: the figure a place earlier or later.
+                    if !strip::shift(s, item, if back { -1 } else { 1 }) {
+                        s.menu.note = Some(t("look.strip.items.end").to_owned());
+                    }
+                } else if act & RESET != 0 {
+                    let default = larp_gpu::overlay::panels::DEFAULT_ITEMS.contains(&item);
+                    if strip::items().contains(&item) != default && !strip::toggle(s, item) {
+                        s.menu.note = Some(t("look.strip.items.last").to_owned());
+                    }
+                } else if !strip::toggle(s, item) {
+                    s.menu.note = Some(t("look.strip.items.last").to_owned());
+                }
+            }
+            Some(&Item::StripColour(c)) if strip::fixed(c.var()) => {
+                s.menu.note = Some(larp_core::i18n::format("look.start.fixed_by", &[&c.var()]));
+            }
+            Some(&Item::StripColour(c)) => {
+                if act & RESET != 0 {
+                    let default = if c == Colour::Bg { larp_gpu::overlay::panels::DEFAULT_BG } else { larp_gpu::overlay::panels::DEFAULT_TEXT };
+                    strip::set_colour(s, c, Some(default));
+                } else if act & (LEFT | RIGHT) != 0 {
+                    strip::cycle(s, c, if back { -1 } else { 1 });
+                }
+            }
+            Some(Item::StripOpacity) if strip::fixed(strip::OPACITY_VAR) => {
+                s.menu.note = Some(larp_core::i18n::format("look.start.fixed_by", &[&strip::OPACITY_VAR]));
+            }
+            Some(Item::StripOpacity) => {
+                if act & RESET != 0 {
+                    strip::set_opacity(s, larp_gpu::overlay::panels::DEFAULT_BG_OPACITY);
+                } else if act & (LEFT | RIGHT) != 0 {
+                    let by = if s.menu.coarse { strip::OPACITY_LARGE_STEP } else { strip::OPACITY_STEP };
+                    strip::step_opacity(s, if back { -by } else { by });
+                }
+            }
+            Some(&item @ (Item::ControlsReset | Item::StandardFps)) => {
                 if act & CONFIRM != 0 {
                     if !armed_keys {
                         s.menu.note = Some(t("controls.reset.again").to_owned());
@@ -597,6 +676,8 @@ enum Control {
     Switch(bool),
     /// One of a list: the value, its place ("2 / 5") and both arrows.
     Choice,
+    /// A colour: its name and a square of it (none: no colour).
+    Swatch(Option<[u8; 3]>),
 }
 
 /// A line of the list as it is laid out.
@@ -701,6 +782,41 @@ fn view(s: &State) -> View {
                         binding_name(i)
                     };
                     Line::Row { label: control_label(i), values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
+                }
+                Item::StripItem(it) => Line::Row {
+                    label: t(&format!("look.strip.item.{}", it.name())).to_owned(),
+                    value: String::new(),
+                    values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
+                    control: Control::Switch(strip::items().contains(&it)),
+                    dim: strip::fixed(strip::ITEMS_VAR),
+                    pending: false,
+                },
+                Item::StripColour(c) => {
+                    let typing = s.menu.typing.as_ref().filter(|ty| ty.colour == Some(c));
+                    let now = strip::colour(c);
+                    let (value, shown) = match typing {
+                        Some(ty) => (ty.shown(), larp_gpu::overlay::panels::colour_of(&ty.digits).or(now)),
+                        None => (strip::colour_name(now), now),
+                    };
+                    Line::Row {
+                        label: t(c.label()).to_owned(),
+                        value,
+                        values: c.choices().into_iter().map(strip::colour_name).collect(),
+                        control: Control::Swatch(shown),
+                        dim: strip::fixed(c.var()),
+                        pending: false,
+                    }
+                }
+                Item::StripOpacity => {
+                    let value = format!("{} %", strip::opacity());
+                    Line::Row {
+                        label: t("look.strip.opacity.label").to_owned(),
+                        values: vec![value.clone(), String::new()],
+                        value,
+                        control: Control::Choice,
+                        dim: strip::fixed(strip::OPACITY_VAR),
+                        pending: false,
+                    }
                 }
                 Item::ControlsReset | Item::StandardFps => {
                     let (label, value) = if *item == Item::ControlsReset {
@@ -930,7 +1046,35 @@ fn view(s: &State) -> View {
             ];
             (control_label(i), control_about(i), Vec::new(), notes)
         }
-        Some(&(item @ (Item::ControlsReset | Item::StandardFps))) => {
+        Some(&Item::StripItem(it)) => {
+            let names: Vec<String> = strip::items().iter().map(|i| t(&format!("look.strip.short.{}", i.name())).to_owned()).collect();
+            let mut notes = vec![larp_core::i18n::format("look.strip.items.order", &[&names.join(" · ")])];
+            if strip::fixed(strip::ITEMS_VAR) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&strip::ITEMS_VAR]));
+            }
+            let about = format!("{} {}", t(&format!("look.strip.item.{}.about", it.name())), t("look.strip.items.about"));
+            (t(&format!("look.strip.item.{}", it.name())).to_owned(), about, Vec::new(), notes)
+        }
+        Some(&Item::StripColour(c)) => {
+            let now = strip::colour(c);
+            let options = c.choices().into_iter().map(|x| (strip::colour_name(x), x == now)).collect();
+            let mut notes = vec![larp_core::i18n::format(
+                "look.strip.code",
+                &[&now.map_or_else(|| t("look.strip.none").to_owned(), larp_gpu::overlay::panels::colour_text)],
+            )];
+            if strip::fixed(c.var()) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&c.var()]));
+            }
+            (t(c.label()).to_owned(), t(c.about()).to_owned(), options, notes)
+        }
+        Some(Item::StripOpacity) => {
+            let mut notes = Vec::new();
+            if strip::fixed(strip::OPACITY_VAR) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&strip::OPACITY_VAR]));
+            }
+            (t("look.strip.opacity.label").to_owned(), t("look.strip.opacity.about").to_owned(), Vec::new(), notes)
+        }
+        Some(&item @ (Item::ControlsReset | Item::StandardFps)) => {
             let (label, about) = if item == Item::ControlsReset {
                 ("controls.reset.label", "controls.reset.about")
             } else {
@@ -1257,11 +1401,11 @@ pub(super) fn hide() {
     larp_gpu::overlay::t2::menu::hide_menu();
 }
 
-/// Whether the row `item` places or sizes the performance panel: while it is picked, the strip
-/// shows where it goes.
+/// Whether the row `item` places, sizes or colours the F9 strip, or picks its figures: while it is
+/// picked, the strip shows where it goes and as it will look.
 fn places_panel(item: Item) -> bool {
     match item {
-        Item::Offset(_) | Item::PlaceReset => true,
+        Item::Offset(_) | Item::PlaceReset | Item::StripItem(_) | Item::StripColour(_) | Item::StripOpacity => true,
         Item::Start(i) => matches!(super::extra::STARTS[i].key, "panel_corner" | "panel_scale"),
         _ => false,
     }

@@ -55,6 +55,9 @@ pub enum Control {
     Action,
     /// A figure, read only.
     Info,
+    /// A colour: its name and a square of it (none: an empty square); left and right go through
+    /// its choices.
+    Swatch { colour: Option<[u8; 3]> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -569,6 +572,29 @@ fn draw_row(c: &mut Canvas, row: &Row, picked: bool, (y0, y1): (f32, f32), (colu
                 x0 - 14.0 * u
             } else {
                 x0
+            }
+        }
+        Control::Swatch { colour } => {
+            // The value's name, and the colour itself in a small square before it ("none": a ring).
+            let side = 14.0 * u;
+            let end = if picked && !row.dim { right - 14.0 * u } else { right };
+            let shown = fit(&row.value, value_style, (end - pad) * 0.45);
+            let tx = c.text_right(end, base, &shown, value_style, value_colour, 1.0);
+            let sx1 = tx - SP2 * u;
+            let sx0 = sx1 - side;
+            match colour {
+                Some(rgb) => {
+                    c.rounded(sx0, mid - side / 2.0, sx1, mid + side / 2.0, 3.0 * u, *rgb, 1.0);
+                    c.rounded_line(sx0, mid - side / 2.0, sx1, mid + side / 2.0, 3.0 * u, u.round().max(1.0), WHITE, LINE2);
+                }
+                None => c.rounded_line(sx0, mid - side / 2.0, sx1, mid + side / 2.0, 3.0 * u, (1.5 * u).max(1.0), T3, 1.0),
+            }
+            if picked && !row.dim {
+                c.chevron(right - 4.0 * u, mid, 9.0 * u, true, (1.5 * u).max(1.0), T3, 1.0);
+                c.chevron(sx0 - 10.0 * u, mid, 9.0 * u, false, (1.5 * u).max(1.0), T3, 1.0);
+                sx0 - 14.0 * u
+            } else {
+                sx0
             }
         }
         Control::Action => {
