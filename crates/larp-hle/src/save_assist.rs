@@ -356,6 +356,16 @@ pub(crate) fn key() -> Option<u8> {
     })
 }
 
+/// The pass recorder (F8) exists only in diagnostics builds.
+#[cfg(feature = "diagnostics")]
+fn pass_recorder_on() -> bool {
+    larp_gpu::passrec::on()
+}
+#[cfg(not(feature = "diagnostics"))]
+fn pass_recorder_on() -> bool {
+    false
+}
+
 /// What of the runner's own takes the key `vk`, if anything does.
 fn taken_by(vk: u8) -> Option<&'static str> {
     match vk {
@@ -363,7 +373,7 @@ fn taken_by(vk: u8) -> Option<&'static str> {
         0x75 => Some("the mouse capture switch"),
         0x76 => Some("the first person switch"),
         0x77 if crate::vehicle::auto_center_hook_active() => Some("the vehicle camera's auto-center switch"),
-        0x77 if cfg!(feature = "diagnostics") && larp_gpu::passrec::on() => Some("the pass recorder's switch"),
+        0x77 if pass_recorder_on() => Some("the pass recorder's switch"),
         0x78 => Some("the performance panel's key"),
         0x79 => Some("the settings menu's key"),
         _ => None,
