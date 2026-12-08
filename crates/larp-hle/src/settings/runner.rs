@@ -87,44 +87,6 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         values: NO_YES,
     },
     RunnerOption {
-        key: "LARP_DLSSG_MVEC_SCALE",
-        category: Category::Image,
-        experimental: true,
-        name: ("Vecteurs de mouvement (génération d'images DLSS)", "Motion vectors (DLSS frame generation)"),
-        about: (
-            "Essai : donne à DLSS les vecteurs de mouvement en échelle normalisée. Pas encore comparé en jeu : à tester avec la génération d'images active.",
-            "Experiment: gives DLSS the motion vectors in normalised scale. Not yet compared in game: try it with frame generation on.",
-        ),
-        values: &[("", "Par défaut (pixels)", "Default (pixels)"), ("normalized", "Normalisée", "Normalised")],
-    },
-    RunnerOption {
-        key: "LARP_BARRIERS",
-        category: Category::Performance,
-        experimental: true,
-        name: ("Barrières de la carte graphique", "Graphics card barriers"),
-        about: (
-            "Retire des attentes inutiles entre étapes de la carte, pour gagner des images par seconde. Non validé : si l'image se corrompt ou que le jeu plante, remets sur Non.",
-            "Removes needless waits between the card's stages, to gain frames per second. Not validated: if the picture corrupts or the game crashes, set it back to No.",
-        ),
-        values: &[
-            ("", "Par défaut (non)", "Default (no)"),
-            ("dedup", "Doublons seulement", "Duplicates only"),
-            ("targeted", "Ciblé", "Targeted"),
-            ("all", "Toutes", "All"),
-        ],
-    },
-    RunnerOption {
-        key: "LARP_RECORD_PRIORITY",
-        category: Category::Performance,
-        experimental: false,
-        name: ("Priorité des fils de préparation", "Priority of the preparation threads"),
-        about: (
-            "Monte la priorité des fils qui préparent les commandes graphiques. Utile seulement quand le processeur limite les images par seconde ; peut gêner le reste du PC.",
-            "Raises the priority of the threads that prepare graphics commands. Only useful when the processor limits the frame rate; can slow the rest of the PC.",
-        ),
-        values: &[("", "Par défaut (non)", "Default (no)"), ("above", "Au-dessus de la normale", "Above normal"), ("1", "Haute", "High")],
-    },
-    RunnerOption {
         key: "LARP_REFLEX_SLEEP",
         category: Category::Performance,
         experimental: false,
@@ -134,17 +96,6 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
             "Yes by default: cuts controller-to-screen delay. No can give a little more throughput, but up to one more frame of delay. Untested on Windows.",
         ),
         values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
-    },
-    RunnerOption {
-        key: "LARP_ALLOCATOR_LIFE",
-        category: Category::Stability,
-        experimental: false,
-        name: ("Recyclage de la mémoire des commandes", "Recycling of command memory"),
-        about: (
-            "Stoppe la mémoire graphique qui gonfle au fil d'une longue partie (+0,8 Go par 15 min sans, stable avec). Effet mesuré sur AMD sous Linux seulement.",
-            "Stops graphics memory from creeping up over a long session (+0.8 GB per 15 min without, flat with). Measured on AMD under Linux only.",
-        ),
-        values: &[("", "Par défaut (non)", "Default (no)"), ("256", "Oui (256)", "Yes (256)")],
     },
     RunnerOption {
         key: "LARP_SAVE_ASSIST",
