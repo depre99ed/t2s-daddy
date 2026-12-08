@@ -218,7 +218,9 @@ pub(super) const MUST_CLEAR: u32 = bit::DEAD
     | bit::AUTOSAVE_PENDING
     | bit::LOAD_PENDING;
 /// Bits that must be on for a save (when known).
-pub(super) const MUST_SET: u32 = bit::PLAYING | bit::FADED_IN | bit::CONTROL | bit::PED;
+// Not `CONTROL`: in game, free and able to move, `IS_PLAYER_CONTROL_ON` read 0 every time
+// (checked in game on 1.0.2.1), so it would refuse every save; it stays logged only.
+pub(super) const MUST_SET: u32 = bit::PLAYING | bit::FADED_IN | bit::PED;
 
 /// The bits of a state that are against a save: a known bit that must be
 /// off and is on, or one that must be on and is off. A bit the plugin could
@@ -550,7 +552,8 @@ mod tests {
         assert_eq!(reason(failing(all, fine | bit::DEAD)), Reason::Dead);
         assert_eq!(reason(failing(all, fine | bit::ARRESTED)), Reason::Dead);
         assert_eq!(reason(failing(all, fine | bit::CUTSCENE)), Reason::Cutscene);
-        assert_eq!(reason(failing(all, fine & !bit::CONTROL)), Reason::Cutscene);
+        // The control bit is logged only: off, it stops nothing.
+        assert_eq!(failing(all, fine & !bit::CONTROL), 0);
         assert_eq!(reason(failing(all, fine | bit::SAVING | bit::WANTED)), Reason::InProgress);
         assert_eq!(reason(failing(all, (fine & !bit::FADED_IN) | bit::SAVING)), Reason::Loading);
         assert_eq!(reason(0), Reason::Unknown);
