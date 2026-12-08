@@ -434,8 +434,9 @@ impl GameState for Bridge {
             RESULT_QUEUED => Answer::Queued,
             RESULT_STATE => Answer::Refused(reason(failed)),
             RESULT_MISSING | RESULT_OBSERVING => Answer::Refused(Reason::Unavailable),
-            // RESULT_REFUSED: the title said no (a load pending, a save already queued, or
-            // something else); or a result of a newer plugin.
+            // The title said no (a load pending, a save already queued, or something else).
+            RESULT_REFUSED => Answer::Refused(Reason::Unknown),
+            // A result of a newer plugin.
             _ => Answer::Refused(Reason::Unknown),
         })
     }
