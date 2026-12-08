@@ -143,7 +143,8 @@ fn worker() -> &'static Mutex<mpsc::Sender<bool>> {
                     tracing::warn!(%e, "game window: sound not muted or unmuted");
                 }
                 if b.pause {
-                    super::lifecycle::constrain(behind);
+                    // Through the holder: the open settings menu holds the title too.
+                    super::lifecycle::hold(super::lifecycle::BEHIND, behind);
                 }
             }
         });

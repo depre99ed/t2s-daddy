@@ -166,6 +166,9 @@ pub(super) fn menu_open() -> bool {
 
 pub(super) fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
+    // The title pauses while the menu is open, as under a console's guide
+    // (`crate::modules::lifecycle::hold_for_menu`; `LARP_MENU_PAUSE=0` leaves it running).
+    crate::modules::lifecycle::hold_for_menu(open);
 }
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {

@@ -132,6 +132,83 @@ pub(crate) fn constrain(on: bool) {
     CONSTRAINED.notify_with(u8::from(on));
 }
 
+/// Why the title is held constrained, a bit each: its window is behind another program's
+/// (`LARP_BACKGROUND=pause`, `super::title_window`), the settings menu is open.
+pub(crate) const BEHIND: u8 = 1;
+pub(crate) const MENU: u8 = 2;
+
+/// While the menu holds the title, how often the holder looks whether the menu is still open.
+const MENU_CHECK: Duration = Duration::from_millis(500);
+
+/// The holder: one thread that constrains the title while any reason holds it and frees it when
+/// none does, so that the reasons never undo each other (the window coming back while the menu is
+/// open does not free the title, nor the menu closing while the window is behind). It is also the
+/// watchdog of the menu's hold: should the menu be gone without saying so, the title is freed
+/// within [`MENU_CHECK`].
+fn holder() -> &'static Mutex<std::sync::mpsc::Sender<(u8, bool)>> {
+    static HOLDER: std::sync::OnceLock<Mutex<std::sync::mpsc::Sender<(u8, bool)>>> = std::sync::OnceLock::new();
+    HOLDER.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<(u8, bool)>();
+        let _ = std::thread::Builder::new().name("larp: title hold".into()).spawn(move || {
+            let (mut reasons, mut held) = (0u8, false);
+            loop {
+                let next = if reasons & MENU != 0 {
+                    receive.recv_timeout(MENU_CHECK)
+                } else {
+                    receive.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected)
+                };
+                match next {
+                    Ok((reason, on)) => {
+                        let mut apply = |(reason, on): (u8, bool)| if on { reasons |= reason } else { reasons &= !reason };
+                        apply((reason, on));
+                        while let Ok(more) = receive.try_recv() {
+                            apply(more);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+                if reasons & MENU != 0 && !crate::settings::is_open() {
+                    tracing::warn!("title: the menu's hold outlived the menu; the title is freed");
+                    reasons &= !MENU;
+                }
+                let want = reasons != 0;
+                if want != held {
+                    held = want;
+                    constrain(want);
+                }
+            }
+        });
+        Mutex::new(send)
+    })
+}
+
+/// `reason` holds the title constrained (`on`) or no longer.
+pub(crate) fn hold(reason: u8, on: bool) {
+    let _ = holder().lock().unwrap_or_else(|e| e.into_inner()).send((reason, on));
+}
+
+/// Whether the settings menu pauses the title while open: yes, unless `LARP_MENU_PAUSE` is `0`
+/// (or off, false, no).
+pub(crate) fn menu_pauses() -> bool {
+    static READ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *READ.get_or_init(|| {
+        !std::env::var("LARP_MENU_PAUSE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// The settings menu opened (`true`) or closed: the title pauses while it is open, as a console
+/// title does under the guide, and runs again when it closes.
+pub(crate) fn hold_for_menu(open: bool) {
+    static EVER: AtomicBool = AtomicBool::new(false);
+    if !menu_pauses() || (!open && !EVER.load(Ordering::Acquire)) {
+        return;
+    }
+    EVER.store(true, Ordering::Release);
+    hold(MENU, open);
+}
+
 /// How long the console lets suspend routines run before it ends the title.
 const SUSPEND_DEADLINE: Duration = Duration::from_secs(1);
 
