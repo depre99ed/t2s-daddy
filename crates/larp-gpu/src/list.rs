@@ -923,6 +923,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         return E_INVALIDARG;
     }
     larp_tracy::title_thread_name("title: records lists");
+    recording_priority();
     let _zone = larp_tracy::zone!("list: reset");
     crate::dlssfg::discard_recording(this);
     // Every submission of the list has run (submissions are waited for).
@@ -948,6 +949,85 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         state.reset(pipeline);
     });
     S_OK
+}
+
+/// `LARP_RECORD_PRIORITY` (issue #3674, off by default): the Windows thread
+/// priority the title's recording threads are raised to, `None` to leave
+/// them as the title made them. `1`, `on` or `highest`: HIGHEST; `above`:
+/// ABOVE_NORMAL; unset, `0` or anything else: none.
+fn record_priority() -> Option<i32> {
+    static ASKED: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let asked = std::env::var("LARP_RECORD_PRIORITY").ok()?;
+        let priority = parse_record_priority(&asked);
+        match priority {
+            Some(p) => tracing::info!(
+                priority = p,
+                "lists: the title's recording threads are raised to this Windows priority (LARP_RECORD_PRIORITY)"
+            ),
+            None => tracing::debug!("lists: recording threads left at the title's priority (LARP_RECORD_PRIORITY)"),
+        }
+        priority
+    })
+}
+
+/// [`record_priority`] of the text `value`.
+fn parse_record_priority(value: &str) -> Option<i32> {
+    use windows::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" | "highest" => Some(THREAD_PRIORITY_HIGHEST.0),
+        "above" | "above_normal" => Some(THREAD_PRIORITY_ABOVE_NORMAL.0),
+        _ => None,
+    }
+}
+
+/// With `LARP_RECORD_PRIORITY`: a thread that records the title's lists runs
+/// at least at that priority, set once per thread at its first list reset.
+///
+/// The title's job threads run at HIGHEST and its recording threads at
+/// NORMAL. On the console each has a core of its own; on a host with fewer
+/// cores than the title has busy threads the scheduler lets a job thread go
+/// first, and the long recordings at a frame's end (its critical path) wait
+/// (issue #3674: 2.3 ms less a frame on an 8-core Ryzen 7 3700X). A thread
+/// already higher (the title's render thread) is left as it is: nothing is
+/// ever lowered. Independent of `LARP_THREAD_PRIORITY`, which sets the
+/// layer's own threads.
+fn recording_priority() {
+    use std::cell::Cell;
+    thread_local! {
+        static DONE: Cell<bool> = const { Cell::new(false) };
+    }
+    if DONE.with(|d| d.replace(true)) {
+        return;
+    }
+    let Some(wanted) = record_priority() else {
+        return;
+    };
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY};
+    // SAFETY: the pseudo-handle of this thread; a scheduling hint only.
+    unsafe {
+        let now = GetThreadPriority(GetCurrentThread());
+        // `THREAD_PRIORITY_ERROR_RETURN` is i32::MAX: left alone.
+        if now < wanted {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(wanted));
+        }
+    }
+}
+
+#[cfg(test)]
+mod record_priority_tests {
+    use super::parse_record_priority;
+
+    #[test]
+    fn recording_threads_are_raised_only_when_asked() {
+        assert_eq!(parse_record_priority("0"), None);
+        assert_eq!(parse_record_priority(""), None);
+        assert_eq!(parse_record_priority("off"), None);
+        assert_eq!(parse_record_priority("bogus"), None);
+        assert_eq!(parse_record_priority(" 1 "), Some(2));
+        assert_eq!(parse_record_priority("Highest"), Some(2));
+        assert_eq!(parse_record_priority("above"), Some(1));
+    }
 }
 
 /// A resource barrier as titles pass it: type, flags, then a resource and

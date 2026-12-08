@@ -2626,6 +2626,12 @@ fn create() -> windows::core::Result<Host> {
         // same shot took 1,000-1,200 ms a frame, and 830-950 ms from the
         // moment they stopped (one run), but whether
         // the card is slower with the shaders it then keeps is not known.
+        // `LARP_NO_BG_COMPILE=1` turns it off, for A/B runs (issue #3674:
+        // 4.6 ms less a frame on a CPU-bound 8-core Ryzen); Windows takes it
+        // only in developer mode.
+        if native && no_bg_compile() {
+            no_background_work(&device);
+        }
         // the widest wave the GPU runs: 32 (NVIDIA) gets console wave64 compute programs whose
         // cross-lane code stays in 32-lane halves translated for waves of 32
         let mut o1 = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
@@ -6521,6 +6527,49 @@ pub(crate) fn set_thread_priority(delta: i32) {
     // SAFETY: plain current-thread scheduling hint.
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(delta));
+    }
+}
+
+/// `LARP_NO_BG_COMPILE=1` (`1`, `on`, `true`, `yes`; off by default, issue
+/// #3674): the driver's background shader recompiling is turned off at the
+/// device's making ([`no_background_work`]).
+fn no_bg_compile() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_NO_BG_COMPILE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
+/// `ID3D12Device6::SetBackgroundProcessingMode(DISABLE_BACKGROUND_WORK,
+/// KEEP_ALL)`: the driver stops compiling shaders again on the runtime's
+/// background threads; what it already optimized stays. Microsoft gives it
+/// to developer mode only (a retail title is not meant to ship it: the
+/// shaders the driver would have optimized further stay as first compiled,
+/// which may cost GPU time where the card is the limit), so it is an
+/// experiment for A/B runs. Refused, it is said once and nothing changes.
+fn no_background_work(device: &ID3D12Device) {
+    let Ok(device6) = device.cast::<ID3D12Device6>() else {
+        tracing::info!("host device: background shader compiling left on (no ID3D12Device6)");
+        return;
+    };
+    // SAFETY: a live device; no event to signal and no out pointer, both
+    // optional.
+    let asked = unsafe {
+        device6.SetBackgroundProcessingMode(
+            D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
+            D3D12_MEASUREMENTS_ACTION_KEEP_ALL,
+            None,
+            None,
+        )
+    };
+    match asked {
+        Ok(()) => tracing::info!("host device: the driver's background shader compiling is off (LARP_NO_BG_COMPILE)"),
+        Err(e) => tracing::warn!(
+            hr = format_args!("{:#010x}", e.code().0 as u32),
+            "host device: background shader compiling stays on: Windows refused to turn it off (it needs developer \
+             mode: Settings, System, For developers)"
+        ),
     }
 }
 
