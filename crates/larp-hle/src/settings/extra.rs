@@ -225,6 +225,19 @@ fn set_controls_value_at(path: &std::path::Path, key: &str, to: &str) -> std::io
     std::fs::write(path, out.join("\r\n") + "\r\n")
 }
 
+/// The performance panel's size chosen by F9 or the menu, kept as the size it has at the next
+/// start (`perf_overlay` in the menu's file): a panel turned on stays on from one game to the next.
+pub(super) fn keep_panel(s: &mut State, size: larp_gpu::overlay::perf::Size) {
+    use larp_gpu::overlay::perf::Size;
+    let value = match size {
+        Size::Off => None,
+        Size::Small => Some("mini"),
+        Size::Medium => Some("1"),
+    };
+    menu::set_value(s, "perf_overlay", value);
+    println!("settings       menu: perf_overlay kept for the next start -> {}", value.unwrap_or("0"));
+}
+
 /// The index of a start option's value as kept (0, the default, when not kept).
 pub(super) fn current(s: &State, i: usize) -> usize {
     if STARTS[i].key == "graphics_preset" {

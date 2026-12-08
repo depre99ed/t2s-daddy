@@ -60,6 +60,11 @@ impl Notifications {
     }
 
     fn notify(&self) {
+        self.notify_with(1);
+    }
+
+    /// Runs every routine with `flag` (for the constrained change: 1 constrained, 0 not).
+    fn notify_with(&self, flag: u8) {
         let ids: Vec<_> = self.subscribers.lock().unwrap_or_else(|e| e.into_inner()).entries.iter().map(|e| e.0).collect();
         let me = std::thread::current().id();
         for id in ids {
@@ -67,7 +72,7 @@ impl Notifications {
             let Some((_, routine, context)) = state.entries.iter().find(|e| e.0 == id).copied() else { continue };
             state.running.push((id, me));
             drop(state);
-            routine(1, context as *mut c_void);
+            routine(flag, context as *mut c_void);
             let mut state = self.subscribers.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(i) = state.running.iter().rposition(|v| *v == (id, me)) { state.running.swap_remove(i); }
             drop(state);
@@ -111,6 +116,20 @@ mod suspend_tests {
         constrain_then_suspend(&constrained, &s.suspend);
         assert_eq!(*s.calls.lock().unwrap(), [1, 2]);
     }
+}
+
+/// The title is being ended ([`end_title`]): nothing constrains or frees it any more.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// The title constrained (`true`), as a console does while its guide is over the game (titles
+/// pause then), or free again (`false`). From a thread of its own, never the window's: titles
+/// hand such changes to their window thread and wait for it inside the routine.
+pub(crate) fn constrain(on: bool) {
+    if ENDING.load(Ordering::SeqCst) {
+        return;
+    }
+    tracing::info!(constrained = on, "title: constrained change (window in the background or back)");
+    CONSTRAINED.notify_with(u8::from(on));
 }
 
 /// How long the console lets suspend routines run before it ends the title.
@@ -246,6 +265,7 @@ fn hook(hwnd: HWND) {
     }
     super::theme::apply(hwnd);
     detach_ime(hwnd);
+    super::title_window::dress(hwnd);
 }
 
 /// Detaches the Windows IME from `hwnd` so CJK input methods (MS Pinyin,
@@ -300,6 +320,10 @@ extern "system" fn window_proc(
     if message == wm::WM_SETFOCUS {
         detach_ime(hwnd);
     }
+    // The game's window goes behind another program's, or comes back (`LARP_BACKGROUND`).
+    if message == wm::WM_ACTIVATEAPP {
+        super::title_window::activation(hwnd, wparam != 0);
+    }
     if larp_gpu::alt_enter(hwnd, message, wparam, lparam) {
         return 0;
     }
@@ -320,7 +344,6 @@ extern "system" fn window_proc(
 /// Suspends the title as the console does when it ends it, runs `then`
 /// (once), then ends the process. Returns at once; later calls do nothing.
 pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
-    static ENDING: AtomicBool = AtomicBool::new(false);
     if ENDING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -408,6 +431,8 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // A sound session muted in the background is not left muted for the next start.
+    super::title_window::unmute();
     // Release any stiff DualSense triggers and stop pad rumble before terminating.
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.

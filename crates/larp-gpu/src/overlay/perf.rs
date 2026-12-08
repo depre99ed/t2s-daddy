@@ -99,6 +99,17 @@ fn poll_key() {
 /// The time between two readings of F9 by [`poll_key`].
 const POLL_EVERY_MS: u64 = 50;
 
+/// The size chosen by F9 or the menu, to be kept for the next start (`u32::MAX`: nothing new).
+/// Read and cleared by the settings menu at its next poll ([`take_chosen`]), which writes it to
+/// its file: done there, not here, since a press is seen on the present or input thread.
+static CHOSEN: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The size F9 or the menu chose since the last call, if any.
+pub fn take_chosen() -> Option<Size> {
+    let c = CHOSEN.swap(u32::MAX, Ordering::AcqRel);
+    (c != u32::MAX).then(|| Size::of(c))
+}
+
 /// The next size: small, medium, off, and small again.
 pub fn toggle() {
     toggles();
@@ -106,6 +117,7 @@ pub fn toggle() {
     // is not shown after.
     let _sampler = sampler::lock();
     let now = Size::of(TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
+    CHOSEN.store(now as u32, Ordering::Release);
     if now == Size::Off {
         super::hide_corner();
     }
@@ -121,6 +133,7 @@ pub fn set_size(size: Size) {
         return;
     }
     TOGGLES.store(t + ahead, Ordering::Release);
+    CHOSEN.store(size as u32, Ordering::Release);
     if size == Size::Off {
         super::hide_corner();
     }

@@ -378,6 +378,32 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
+/// For each of the title's pads, the host slot (XInput's) it is read from; `u8::MAX`: none.
+static TITLE_HOST: [std::sync::atomic::AtomicU8; PADS] = [const { std::sync::atomic::AtomicU8::new(u8::MAX) }; PADS];
+
+/// The host's pads given to the title in their order, with no gap: the first pad there is is
+/// always the title's first. A pad pulled out and plugged back can come back in another XInput
+/// slot (another device holding the first): the title then saw its pad gone for good ("controller
+/// disconnected") while the pad worked in a slot it does not listen to.
+fn compact(host: [Option<PadState>; PADS]) -> [Option<PadState>; PADS] {
+    let mut title = [None; PADS];
+    let mut next = 0;
+    for (slot, pad) in host.into_iter().enumerate() {
+        if let Some(pad) = pad {
+            title[next] = Some(pad);
+            let was = TITLE_HOST[next].swap(slot as u8, Ordering::Relaxed);
+            if was != slot as u8 {
+                tracing::info!(title_pad = next, host_slot = slot, "host pads: the title's pad is read from this XInput slot");
+            }
+            next += 1;
+        }
+    }
+    for t in next..PADS {
+        TITLE_HOST[t].store(u8::MAX, Ordering::Relaxed);
+    }
+    title
+}
+
 /// The performance panel's key, F9 (`larp_gpu::overlay::perf`): each
 /// press shows the next size or hides the panel.
 /// The title is not given the key.
@@ -776,7 +802,11 @@ impl Hub {
         for (slot, wanted) in self.rumble.iter().enumerate() {
             let wanted = wanted.swap(0, Ordering::Relaxed);
             if wanted & RUMBLE_SET != 0 {
-                (lock(&self.rumbler))(slot, (wanted >> 16) as u16, wanted as u16);
+                // The title's pad `slot` is the host's pad in [`TITLE_HOST`]'s slot ([`compact`]).
+                let host = TITLE_HOST[slot].load(Ordering::Relaxed);
+                if host != u8::MAX {
+                    (lock(&self.rumbler))(usize::from(host), (wanted >> 16) as u16, wanted as u16);
+                }
             }
         }
     }
@@ -792,7 +822,7 @@ impl Hub {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
-            let mut pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            let mut pads: [_; PADS] = compact(std::array::from_fn(|slot| source.pad(slot)));
             // `LARP_TRAINER=1`: publish host pad buttons to Z-ROX's shared page and hold menu buttons while open.
             let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
             let held_by_trainer = menu_share::exchange(all_buttons);
@@ -923,7 +953,7 @@ impl State {
             }));
         }
         if was != slot.connected {
-            tracing::debug!(device = index, connected = !was, "input device: connection changed");
+            tracing::info!(device = index, connected = !was, "input device: connection changed");
             let (current, previous) = if was {
                 (0, STATUS_CONNECTED)
             } else {

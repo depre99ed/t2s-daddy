@@ -126,6 +126,9 @@ pub(super) struct Menu {
     repeat: Option<(u32, Instant)>,
     /// Closed, and the title gets nothing until all is let go.
     swallow: bool,
+    /// The latest moment `swallow` holds (it was endless: a stick held, a drifting stick or a
+    /// resting trigger past a quarter kept the title from ever hearing the pad again).
+    swallow_until: Option<Instant>,
     /// A line for the next panel (a confirmation or refused change).
     pub(super) note: Option<String>,
     /// The menu's own file (style, console, see-through and the start
@@ -294,6 +297,10 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    // A panel size chosen by F9 (on another thread) or the menu: kept for the next start.
+    if let Some(size) = larp_gpu::overlay::perf::take_chosen() {
+        super::extra::keep_panel(s, size);
+    }
     // The settings import's file dialog ran on a thread of its own: take its
     // result, and give the title and the menu nothing while it is open.
     if let Some(result) = share::take_picked() {
@@ -423,10 +430,14 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
     if !s.menu.open {
-        if s.menu.swallow && anything {
+        // What closed the menu (B, Escape, F10, the chord) is not given to the title, but
+        // only for a moment: a stick or trigger still held must not cut the pad off.
+        let holding = s.menu.swallow_until.is_some_and(|until| Instant::now() < until);
+        if s.menu.swallow && anything && holding {
             return true;
         }
         s.menu.swallow = false;
+        s.menu.swallow_until = None;
         return false;
     }
     let now = Instant::now();
@@ -464,8 +475,12 @@ pub(super) fn close(s: &mut State) {
     s.menu.repeat = None;
     s.menu.note = None;
     s.menu.swallow = true;
+    s.menu.swallow_until = Some(Instant::now() + SWALLOW_AT_MOST);
     overlay::hide();
 }
+
+/// How long, at most, the title gets nothing after the menu closed ([`Menu::swallow`]).
+const SWALLOW_AT_MOST: Duration = Duration::from_millis(350);
 
 fn keep_cursor_in_view(s: &mut State) {
     let page = s.menu.page;

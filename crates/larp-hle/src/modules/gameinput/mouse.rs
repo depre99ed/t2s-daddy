@@ -2094,6 +2094,14 @@ fn map_route(wheel_only: bool, message: u32) -> MapRoute {
     MapRoute { let_go: true, to_map }
 }
 
+/// Whether the pointer is hidden over the game's picture in mouse-and-keyboard mode too (on
+/// unless `LARP_HIDE_CURSOR=0`).
+#[cfg(windows)]
+fn hide_pointer() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_HIDE_CURSOR").ok().as_deref().map(str::trim) != Some("0"))
+}
+
 #[cfg(windows)]
 fn should_hide_pad_cursor(message: u32, lparam: isize, foreground: bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
@@ -2159,6 +2167,22 @@ pub fn handle_window_message(
     {
         MAP_RELEASED.store(false, Ordering::Relaxed);
         set_capture(hwnd, true);
+    }
+
+    // The pointer is not drawn over the game's picture: while the mouse is not taken for the
+    // camera (a pad player who never clicked in), it stayed over the picture. It still shows
+    // over the window's frame, over the map that let it go and while the menu is open.
+    // `LARP_HIDE_CURSOR=0` keeps it as it was.
+    if message == wm::WM_SETCURSOR
+        && hide_pointer()
+        && !MAP_RELEASED.load(Ordering::Relaxed)
+        && !crate::settings::is_open()
+    {
+        let foreground = unsafe { wm::GetForegroundWindow() == hwnd };
+        if should_hide_pad_cursor(message, lparam, foreground) {
+            unsafe { wm::SetCursor(std::ptr::null_mut()) };
+            return true;
+        }
     }
 
     match message {

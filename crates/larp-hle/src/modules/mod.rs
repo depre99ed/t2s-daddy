@@ -25,6 +25,7 @@ pub mod placement;
 pub mod speech;
 pub mod storage;
 pub mod theme;
+pub(crate) mod title_window;
 pub mod waits;
 pub mod xasync;
 pub mod xg;

@@ -13197,9 +13197,25 @@ impl Plots {
 
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
+/// Pictures presented on the swap chain so far, generated ones included ([`presented`]).
+static PRESENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The game window is in the background (`LARP_BACKGROUND` with `slow`, set by the
+/// window's activation): the title's presents are spaced to [`BACKGROUND_INTERVAL`].
+static BACKGROUND_SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The least time between two of the title's presents while in the background (20 a second).
+const BACKGROUND_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Slows the title's presents while its window is in the background (`on`), or lets them go.
+pub fn set_background_slow(on: bool) {
+    BACKGROUND_SLOW.store(on, Ordering::Relaxed);
+}
+
 struct Meter {
     since: std::time::Instant,
     frames: u32,
+    /// [`PRESENTS`] when `since` was taken: the pictures on screen since.
+    presents: u64,
     /// The frames presented since the last logged line: what the counters
     /// that only that line takes are divided by. `frames` is the last
     /// second's, and the line is logged every fifth second.
@@ -13222,6 +13238,7 @@ impl Meter {
         Meter {
             since: now,
             frames: 0,
+            presents: PRESENTS.load(Ordering::Relaxed),
             line_frames: 0,
             drawn: crate::draw::drawn(),
             logged: now,
@@ -13267,6 +13284,16 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
+        // In the background (`set_background_slow`): the title's frames are spaced out, so that
+        // a paused game left behind other windows does not keep the card busy.
+        if BACKGROUND_SLOW.load(Ordering::Relaxed)
+            && let Some(before) = self.presented
+        {
+            let gap = before.elapsed();
+            if gap < BACKGROUND_INTERVAL {
+                std::thread::sleep(BACKGROUND_INTERVAL - gap);
+            }
+        }
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
             self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
@@ -13289,6 +13316,10 @@ impl Meter {
         let fps = frames / elapsed.as_secs_f64();
         let ms = elapsed.as_secs_f64() * 1000.0 / frames;
         let draws = (drawn - self.drawn) as f64 / frames;
+        // Pictures handed to the screen in that time, generated ones included.
+        let presents = PRESENTS.load(Ordering::Relaxed);
+        let shown = presents.saturating_sub(self.presents) as f64 / elapsed.as_secs_f64();
+        self.presents = presents;
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
         let [cpu, gpu] = [0, 1].map(|i| {
@@ -13602,7 +13633,9 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        // The title's rate first (read by tools as "larp N fps M ms/frame D draws"), then what
+        // reaches the screen with frame generation's pictures.
+        let text = format!(" | larp {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame | {shown:.0} fps à l'écran");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -14505,6 +14538,9 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 /// said once for each result, since a swap chain that shows nothing says
 /// why only there.
 pub(crate) fn presented(result: windows::core::HRESULT) {
+    // Every picture handed to the screen (the title's and frame generation's), for the
+    // window caption's "on screen" rate ([`Meter::frame`]).
+    PRESENTS.fetch_add(1, Ordering::Relaxed);
     crate::overlay::perf::presented();
     if result.0 == 0 {
         return;
