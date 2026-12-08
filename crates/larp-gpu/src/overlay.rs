@@ -306,22 +306,26 @@ impl Look {
     }
 }
 
-const BACKGROUND: [u8; 3] = [16, 18, 24];
-const BORDER: [u8; 3] = [58, 74, 102];
-const TITLE_BAND: [u8; 3] = [26, 32, 46];
-const SELECTED_BAND: [u8; 3] = [36, 54, 86];
-const RULE: [u8; 3] = [46, 54, 70];
-const MARK: [u8; 3] = [238, 241, 246];
+// The grid panels (the classic menu, the medium performance panel, the pipelines' progress) in
+// T2's Daddy's palette, its launcher's: neutral surfaces, the pink accent only on the row under
+// the cursor, green for "now", amber for "later" and "fixed".
+const BACKGROUND: [u8; 3] = [18, 18, 20];
+const BORDER: [u8; 3] = [45, 45, 50];
+const TITLE_BAND: [u8; 3] = [25, 25, 28];
+const SELECTED_BAND: [u8; 3] = [34, 34, 38];
+const SELECTED_MARK: [u8; 3] = [255, 61, 139];
+const RULE: [u8; 3] = [38, 38, 42];
+const MARK: [u8; 3] = [244, 244, 245];
 
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
-        Tone::Heading => [238, 241, 246],
-        Tone::Text => [214, 220, 230],
-        Tone::Dim => [128, 138, 152],
-        Tone::Value => [146, 210, 255],
-        Tone::Fixed => [228, 182, 100],
-        Tone::Now => [132, 204, 148],
-        Tone::Later => [212, 170, 112],
+        Tone::Heading => [244, 244, 245],
+        Tone::Text => [200, 200, 206],
+        Tone::Dim => [124, 124, 133],
+        Tone::Value => [244, 244, 245],
+        Tone::Fixed => [232, 181, 74],
+        Tone::Now => [76, 195, 138],
+        Tone::Later => [232, 181, 74],
         Tone::Rgb(colour) => colour,
     }
 }
@@ -405,7 +409,10 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
             Band::Title => fill(one, y0, width - one, y1, TITLE_BAND),
-            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND),
+            Band::Selected => {
+                fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND);
+                fill(px(look.margin / 2), y0, px(look.margin / 2) + 2 * one, y1, SELECTED_MARK);
+            }
             Band::Rule => {
                 let line = px(y + rh / 2);
                 fill(px(look.margin), line, width - px(look.margin), line + one, RULE);
