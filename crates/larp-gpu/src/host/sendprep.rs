@@ -21,6 +21,17 @@
 
 use crate::object::This;
 
+/// Whether large submissions are split (on unless `LARP_SENDPREP=0`).
+pub(crate) fn on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_SENDPREP").ok().as_deref().map(str::trim),
+            Some("0" | "off" | "false" | "no")
+        )
+    })
+}
+
 /// Number of target groups for a large submission (2 groups -> single cut at 50%
 /// weight, balancing CPU/GPU overlap against per-group pre-submission overhead).
 const PARTS: usize = 2;
