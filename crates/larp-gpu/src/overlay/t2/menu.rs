@@ -1,8 +1,9 @@
 //! The settings menu (F10) in T2's Daddy's look: a panel against the right edge of the output, the
 //! game visible beside it, sliding in and out (`super::super::show_side`). From the top: the
-//! runner's name, version and the frame rate; the tabs; the rows of the tab shown; what the row
-//! under the cursor does (or the values to choose from); the buttons, named for the device last
-//! used. What the rows are and do is `larp_hle::settings`'; this file only draws a [`MenuView`].
+//! runner's name, version and the frame rate; then every tab listed down a column at the left,
+//! beside it the rows of the tab shown and what the row under the cursor does (or the values to
+//! choose from); the buttons, named for the device last used, at the foot. What the rows are and
+//! do is `larp_hle::settings`'; this file only draws a [`MenuView`].
 //!
 //! The panel is painted by a thread of its own whenever the view changes, never on the present.
 
@@ -155,10 +156,16 @@ fn tone_colour(tone: Tone) -> Rgb {
     }
 }
 
-/// The panel's width for an output `w` x `h` at the text scale `scale`.
+/// The tabs' column at the panel's left, and the rows' and help's beside it, in pixels of a
+/// 1080-line output: every tab in sight at once, however many there are.
+const TABS_W: f32 = 200.0;
+const CONTENT_W: f32 = 560.0;
+
+/// The panel's width for an output `w` x `h` at the text scale `scale`: the tabs' column and the
+/// content's, at most 62 % of the output's width (the game stays in sight on the left).
 pub(crate) fn panel_width(w: u32, h: u32, scale: f32) -> u32 {
     let u = h as f32 / 1080.0 * scale;
-    ((560.0 * u).round() as u32).min(w * 62 / 100).max(64)
+    (((TABS_W + CONTENT_W) * u).round() as u32).min(w * 62 / 100).max(64)
 }
 
 /// A button's mark at `x` (its left), its middle at `mid`; its width.
@@ -240,6 +247,10 @@ fn key_width(key: Key, device: Device, names: &KeyNames, u: f32) -> f32 {
 }
 
 /// The panel for an output `w` x `h`: its size and pixels, straight alpha.
+///
+/// The head (the runner's name, version, frame rate) and the foot (the buttons) span the panel;
+/// between them the tabs are listed down a column at the left, the one shown marked as the row
+/// under the cursor is, and the tab's rows with the help under them fill the rest.
 pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     if w < 320 || h < 240 || !text::ready() {
         return None;
@@ -277,63 +288,7 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         c.text(pad + name_w + SP2 * u, base, &shown, SMALL.at(u), T3, 1.0);
     }
     c.rect(0.0, head_h, fw, head_h + hair, WHITE, LINE);
-
-    // The tabs, the one shown in the main colour over a line of the accent; the strip slides so
-    // that it is in sight, with a mark at an end that hides more.
-    let tabs_top = head_h + hair;
-    let tabs_h = 44.0 * u;
-    let tabs_mid = tabs_top + tabs_h / 2.0;
-    let tab_style = BODY_STRONG.at(u);
-    let tab_base = tabs_mid + text::cap_height(tab_style.size) / 2.0;
-    // The keys that turn the tabs as one pair at the left, the strip after them.
-    let lw = draw_key(&mut c, pad, tabs_mid, Key::Tabs, v.device, &v.keys, u);
-    let strip0 = pad + lw + SP4 * u;
-    let strip1 = right;
-    let gap = 20.0 * u;
-    let widths: Vec<f32> = v.tabs.iter().map(|t| text::width(t, tab_style)).collect();
-    let mut starts = Vec::with_capacity(widths.len());
-    let mut x = 0.0;
-    for wd in &widths {
-        starts.push(x);
-        x += wd + gap;
-    }
-    let total = (x - gap).max(0.0);
-    let room = strip1 - strip0;
-    let tab = v.tab.min(v.tabs.len().saturating_sub(1));
-    let mut shift = 0.0f32;
-    if !widths.is_empty() {
-        let end = starts[tab] + widths[tab];
-        if end > room {
-            shift = end - room;
-        }
-        if starts[tab] < shift {
-            shift = starts[tab];
-        }
-        shift = shift.clamp(0.0, (total - room).max(0.0));
-    }
-    let mark = 10.0 * u;
-    let (hidden_l, hidden_r) = (shift > 0.5, total - shift > room + 0.5);
-    let (in0, in1) = (strip0 + if hidden_l { mark } else { 0.0 }, strip1 - if hidden_r { mark } else { 0.0 });
-    for (i, name) in v.tabs.iter().enumerate() {
-        let x0 = strip0 + starts[i] - shift;
-        let x1 = x0 + widths[i];
-        if x0 < in0 - 0.5 || x1 > in1 + 0.5 {
-            continue;
-        }
-        let shown = i == tab;
-        c.text(x0, tab_base, name, tab_style, if shown { T1 } else { T2 }, 1.0);
-        if shown {
-            c.rect(x0, tabs_top + tabs_h - 2.0 * u, x1, tabs_top + tabs_h, ACCENT, 1.0);
-        }
-    }
-    if hidden_l {
-        c.chevron(strip0 + 3.0 * u, tabs_mid, 8.0 * u, false, 1.5 * u, T3, 1.0);
-    }
-    if hidden_r {
-        c.chevron(strip1 - 3.0 * u, tabs_mid, 8.0 * u, true, 1.5 * u, T3, 1.0);
-    }
-    let list_top = tabs_top + tabs_h;
-    c.rect(0.0, list_top, fw, list_top + hair, WHITE, LINE);
+    let body_top = head_h + hair;
 
     // The foot: the buttons, named for the device last used.
     let foot_h = 52.0 * u;
@@ -353,18 +308,65 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         }
     }
 
-    // The help (or the values to choose from) over the foot.
+    // The tabs' column: the keys that turn them at its top, then every tab, one under the other;
+    // the one shown on the lighter band with the accent's bar. More tabs than room: the column
+    // scrolls to keep the one shown in sight, a thin bar at its right saying how far.
+    let tabs_w = (TABS_W * u).min(fw * 0.32).round();
+    let x0 = tabs_w + hair;
+    c.rect(hair, body_top, tabs_w, foot_top, WHITE, 0.025);
+    c.rect(tabs_w, body_top, x0, foot_top, WHITE, LINE);
+    let tab_pad = (SP4 + SP1) * u;
+    {
+        let keys_mid = body_top + 26.0 * u;
+        draw_key(&mut c, tab_pad, keys_mid, Key::Tabs, v.device, &v.keys, u);
+        let each = 36.0 * u;
+        let (top, bottom) = (body_top + 52.0 * u, foot_top - SP2 * u);
+        let room = (bottom - top).max(each);
+        let total = v.tabs.len() as f32 * each;
+        let tab = v.tab.min(v.tabs.len().saturating_sub(1));
+        let mut scroll = 0.0f32;
+        if total > room {
+            // The tab shown in the middle of the column where it can be.
+            scroll = (tab as f32 * each + each / 2.0 - room / 2.0).clamp(0.0, total - room);
+        }
+        for (i, name) in v.tabs.iter().enumerate() {
+            let y0 = top + i as f32 * each - scroll;
+            let y1 = y0 + each;
+            if y0 < top - 0.5 || y1 > bottom + 0.5 {
+                continue;
+            }
+            let shown = i == tab;
+            let mid = (y0 + y1) / 2.0;
+            if shown {
+                c.rounded(8.0 * u, y0 + 2.0 * u, tabs_w - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
+                c.rounded(8.0 * u, y0 + 10.0 * u, 11.0 * u, y1 - 10.0 * u, 1.5 * u, ACCENT, 1.0);
+            }
+            let style = if shown { BODY_STRONG.at(u) } else { BODY.at(u) };
+            let label = fit(name, style, tabs_w - tab_pad - SP3 * u);
+            c.text(tab_pad, mid + text::cap_height(style.size) / 2.0, &label, style, if shown { T1 } else { T2 }, 1.0);
+        }
+        if total > room {
+            let t0 = top + room * (scroll / total);
+            let t1 = (t0 + room * room / total).min(bottom);
+            c.rounded(tabs_w - 5.0 * u, t0, tabs_w - 3.0 * u, t1, 1.0 * u, WHITE, 0.16);
+        }
+    }
+
+    // The content beside the column: the rows, then the help (or the values to choose from) over
+    // the foot.
+    let cpad = x0 + pad;
+    let text_room = right - cpad;
     let row_h = 40.0 * u;
     let help_h = match &v.choosing {
         Some(ch) => (76.0 * u + ch.options.len() as f32 * 32.0 * u).clamp(216.0 * u, fh * 0.55),
         None => 216.0 * u,
     };
     let help_top = foot_top - help_h;
-    c.rect(0.0, help_top, fw, help_top + hair, WHITE, LINE);
+    c.rect(x0, help_top, fw, help_top + hair, WHITE, LINE);
 
     // The list: section titles and rows; it scrolls to keep the row under the cursor (and its
     // section's title) in sight.
-    let (top, bottom) = (list_top + SP2 * u, help_top - SP2 * u);
+    let (top, bottom) = (body_top + SP2 * u, help_top - SP2 * u);
     let mut ys: Vec<(f32, f32)> = Vec::with_capacity(v.lines.len());
     let mut y = top;
     for (i, l) in v.lines.iter().enumerate() {
@@ -406,9 +408,9 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                     continue;
                 }
                 let style = CAPTION.at(u).tracked(0.08);
-                c.text(pad, y1 - 10.0 * u, &title.to_uppercase(), style, T3, 1.0);
+                c.text(cpad, y1 - 10.0 * u, &title.to_uppercase(), style, T3, 1.0);
             }
-            Line::Row(row) => draw_row(&mut c, row, i == v.picked, y0, y1, pad, right, u, label_style, value_style),
+            Line::Row(row) => draw_row(&mut c, row, i == v.picked, (y0, y1), (x0, cpad, right), u, label_style, value_style),
         }
     }
     // More above or below: a thin bar at the right as long as the part shown.
@@ -422,16 +424,15 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 
     // The help, or the values.
     let mut hy = help_top + hair + SP4 * u;
-    let text_room = right - pad;
     let help_bottom = foot_top - SP3 * u;
     let note_h = if v.note.is_some() { 22.0 * u } else { 0.0 };
     match &v.choosing {
         Some(ch) => {
             let cap = CAPTION.at(u).tracked(0.08);
-            c.text(pad, hy + 12.0 * u, &ch.caption.to_uppercase(), cap, T3, 1.0);
+            c.text(cpad, hy + 12.0 * u, &ch.caption.to_uppercase(), cap, T3, 1.0);
             hy += 20.0 * u;
             let t = fit(&ch.title, TITLE.at(u), text_room);
-            c.text(pad, hy + 16.0 * u, &t, TITLE.at(u), T1, 1.0);
+            c.text(cpad, hy + 16.0 * u, &t, TITLE.at(u), T1, 1.0);
             hy += 30.0 * u;
             let each = 32.0 * u;
             let fits = (((help_bottom - note_h) - hy) / each).floor().max(1.0) as usize;
@@ -440,36 +441,36 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 let (y0, y1) = (hy, hy + each);
                 let mid = (y0 + y1) / 2.0;
                 if n == ch.cursor {
-                    c.rounded(8.0 * u, y0 + 1.0 * u, fw - 8.0 * u, y1 - 1.0 * u, R1 * u, WHITE, HOVER);
-                    c.rounded(8.0 * u, y0 + 8.0 * u, 11.0 * u, y1 - 8.0 * u, 1.5 * u, ACCENT, 1.0);
+                    c.rounded(x0 + 8.0 * u, y0 + 1.0 * u, fw - 8.0 * u, y1 - 1.0 * u, R1 * u, WHITE, HOVER);
+                    c.rounded(x0 + 8.0 * u, y0 + 8.0 * u, x0 + 11.0 * u, y1 - 8.0 * u, 1.5 * u, ACCENT, 1.0);
                 }
-                c.ring(pad + 7.0 * u, mid, 6.0 * u, (1.5 * u).max(1.0), if *current { T1 } else { T3 }, 1.0);
+                c.ring(cpad + 7.0 * u, mid, 6.0 * u, (1.5 * u).max(1.0), if *current { T1 } else { T3 }, 1.0);
                 if *current {
-                    c.disc(pad + 7.0 * u, mid, 3.0 * u, T1, 1.0);
+                    c.disc(cpad + 7.0 * u, mid, 3.0 * u, T1, 1.0);
                 }
                 let style = if n == ch.cursor { Style::new(13.0, Weight::Medium).at(u) } else { SMALL.at(u) };
                 let shown = fit(name, style, text_room - 24.0 * u);
-                c.text(pad + 24.0 * u, mid + text::cap_height(style.size) / 2.0, &shown, style, if n == ch.cursor || *current { T1 } else { T2 }, 1.0);
+                c.text(cpad + 24.0 * u, mid + text::cap_height(style.size) / 2.0, &shown, style, if n == ch.cursor || *current { T1 } else { T2 }, 1.0);
                 hy += each;
             }
         }
         None => {
             let title = fit(&v.help.title, TITLE.at(u), text_room);
-            c.text(pad, hy + 14.0 * u, &title, TITLE.at(u), T1, 1.0);
+            c.text(cpad, hy + 14.0 * u, &title, TITLE.at(u), T1, 1.0);
             hy += 26.0 * u;
             let step = 19.0 * u;
             let lines = wrap(&v.help.text, SMALL.at(u), text_room);
             let most = 4usize;
             for (n, l) in lines.iter().enumerate().take(most) {
                 let l = if n + 1 == most && lines.len() > most { fit(&format!("{l} …"), SMALL.at(u), text_room) } else { l.clone() };
-                c.text(pad, hy + 13.0 * u, &l, SMALL.at(u), T2, 1.0);
+                c.text(cpad, hy + 13.0 * u, &l, SMALL.at(u), T2, 1.0);
                 hy += step;
             }
             if !v.help.badges.is_empty() {
                 hy += SP2 * u;
                 let style = CAPTION.at(u);
                 let bh = 22.0 * u;
-                let mut x = pad;
+                let mut x = cpad;
                 for (word, tone) in &v.help.badges {
                     let tw = text::width(word, style);
                     let bw = tw + 2.0 * SP2 * u + 10.0 * u;
@@ -491,7 +492,7 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                     if hy + 17.0 * u > help_bottom - note_h {
                         break;
                     }
-                    c.text(pad, hy + 12.0 * u, &l, note_style, T3, 1.0);
+                    c.text(cpad, hy + 12.0 * u, &l, note_style, T3, 1.0);
                     hy += 17.0 * u;
                 }
             }
@@ -500,16 +501,16 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     if let Some((note, tone)) = &v.note {
         let style = SMALL.at(u);
         let shown = fit(note, style, text_room);
-        c.text(pad, help_bottom, &shown, style, if *tone == Tone::Plain { T1 } else { tone_colour(*tone) }, 1.0);
+        c.text(cpad, help_bottom, &shown, style, if *tone == Tone::Plain { T1 } else { tone_colour(*tone) }, 1.0);
     }
 
     // A question over everything.
     if let Some(q) = &v.confirm {
         c.rect(0.0, 0.0, fw, fh, BG, 0.72);
-        let inner = fw - 2.0 * pad - 2.0 * SP5 * u;
+        let (x0, x1) = (pad.max((fw - (CONTENT_W - 48.0) * u) / 2.0), fw - pad.max((fw - (CONTENT_W - 48.0) * u) / 2.0));
+        let inner = x1 - x0 - 2.0 * SP5 * u;
         let text_lines = wrap(&q.text, SMALL.at(u), inner);
         let card_h = SP5 * u + 22.0 * u + SP2 * u + text_lines.len() as f32 * 19.0 * u + SP5 * u + 28.0 * u + SP5 * u;
-        let (x0, x1) = (pad, fw - pad);
         let y0 = (fh - card_h) / 2.0;
         c.rounded(x0, y0, x1, y0 + card_h, R3 * u, S1, 1.0);
         c.rounded_line(x0, y0, x1, y0 + card_h, R3 * u, hair, WHITE, LINE2);
@@ -532,14 +533,16 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     Some((pw, h, c.finish()))
 }
 
+/// A row of the list between `y0` and `y1`; `x` is where the content's column starts, where its
+/// text starts and where it ends.
 #[allow(clippy::too_many_arguments)]
-fn draw_row(c: &mut Canvas, row: &Row, picked: bool, y0: f32, y1: f32, pad: f32, right: f32, u: f32, label_style: Style, value_style: Style) {
+fn draw_row(c: &mut Canvas, row: &Row, picked: bool, (y0, y1): (f32, f32), (column, pad, right): (f32, f32, f32), u: f32, label_style: Style, value_style: Style) {
     let fw = c.w as f32;
     let mid = (y0 + y1) / 2.0;
     let base = mid + text::cap_height(label_style.size) / 2.0;
     if picked {
-        c.rounded(8.0 * u, y0 + 2.0 * u, fw - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
-        c.rounded(8.0 * u, y0 + 11.0 * u, 11.0 * u, y1 - 11.0 * u, 1.5 * u, ACCENT, 1.0);
+        c.rounded(column + 8.0 * u, y0 + 2.0 * u, fw - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
+        c.rounded(column + 8.0 * u, y0 + 11.0 * u, column + 11.0 * u, y1 - 11.0 * u, 1.5 * u, ACCENT, 1.0);
     }
     let label_colour = if row.dim { T3 } else { T1 };
     let value_colour = if row.dim { T3 } else if picked { T1 } else { T2 };
