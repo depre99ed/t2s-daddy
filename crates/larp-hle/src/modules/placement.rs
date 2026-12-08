@@ -293,6 +293,10 @@ fn mode() -> Mode {
 /// bound to, and has the layer's frame threads bound as they start. Called
 /// once, before any title code runs.
 pub fn start() {
+    // The pipeline workers go to the background cores too once the title plays (`LARP_PIPELINE_BG=0`: not).
+    if let Some(bg) = bg_bound_to() {
+        larp_gpu::pipeline::set_background_cpus(bg);
+    }
     if bound_to().is_some() {
         larp_gpu::on_frame_thread(frame_thread);
         #[cfg(feature = "diagnostics")]

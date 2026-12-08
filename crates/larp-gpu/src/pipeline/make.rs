@@ -1724,6 +1724,7 @@ fn workers() -> bool {
                                     if raise { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
                                 let _ = SetThreadPriority(GetCurrentThread(), priority);
                             }
+                            move_to_background_cpus(!raise);
                         }
                         let began = Instant::now();
                         BUSY.fetch_add(1, Ordering::Relaxed);
@@ -1744,6 +1745,48 @@ fn workers() -> bool {
         }
         running
     })
+}
+
+/// The logical processors (an affinity mask) the workers move to while the title plays
+/// ([`set_background_cpus`]: the layer's background cores, the E-cores of a hybrid CPU);
+/// 0: they run wherever the process may. Below normal priority does not keep a worker off
+/// the second thread of a core the title's frame threads use; another core does.
+static BACKGROUND_CPUS: AtomicUsize = AtomicUsize::new(0);
+
+/// The processors pipeline workers move to once the title is past its menu (see
+/// [`BACKGROUND_CPUS`]). `LARP_PIPELINE_BG=0` keeps them where they were.
+pub fn set_background_cpus(mask: usize) {
+    let off = matches!(
+        std::env::var("LARP_PIPELINE_BG").ok().as_deref().map(str::trim),
+        Some("0" | "off" | "false" | "no")
+    );
+    if !off && mask != 0 {
+        BACKGROUND_CPUS.store(mask, Ordering::Relaxed);
+        tracing::info!(mask = format_args!("{mask:#x}"), "host pipeline workers: on the background cores while the title plays");
+    }
+}
+
+/// Binds the calling worker to [`BACKGROUND_CPUS`] (`on`), or back to every processor of the
+/// process (while the title is held at its menu, where compiling fast is what matters).
+fn move_to_background_cpus(on: bool) {
+    let bg = BACKGROUND_CPUS.load(Ordering::Relaxed);
+    if bg == 0 {
+        return;
+    }
+    // SAFETY: plain calls on our own process and thread.
+    unsafe {
+        use windows::Win32::System::Threading::*;
+        let mask = if on {
+            bg
+        } else {
+            let (mut process, mut system) = (0usize, 0usize);
+            if GetProcessAffinityMask(GetCurrentProcess(), &mut process, &mut system).is_err() {
+                return;
+            }
+            process
+        };
+        let _ = SetThreadAffinityMask(GetCurrentThread(), mask);
+    }
 }
 
 /// Whether the workers run at normal priority while the title is held at
