@@ -1,7 +1,7 @@
-//! The menu as T2's Daddy's panel shows it (`larp_gpu::overlay::t2::menu`): the same tabs, rows
-//! and values as the other looks (`super::view`), with what each row's change does as a badge
-//! (now, next launch, fixed elsewhere), the action rows as buttons, and the buttons of the device
-//! last used at the foot.
+//! The menu as T2's Daddy's panel shows it (`larp_gpu::overlay::t2::menu`): the tabs, rows and
+//! values `super::view` reads, with what each row's change does as a badge (now, next launch,
+//! fixed elsewhere), the action rows as buttons, and the buttons of the device last used at the
+//! foot.
 
 use larp_game::settings::When;
 use larp_gpu::overlay::t2::menu::{Choosing, Confirm, Control as T2Control, Device, Help, Key, KeyNames, Line as T2Line, MenuView, Row, Tone};
@@ -46,7 +46,11 @@ fn badges(s: &State, item: Item) -> Vec<(String, Tone)> {
         }
         Item::Console if menu::console_fixed() => vec![fixed("--console")],
         Item::Console | Item::Heap | Item::KeyboardDriving => vec![next()],
-        Item::Style | Item::See | Item::Text => vec![now()],
+        Item::See | Item::Text | Item::ControlsProfile | Item::Bind(_) => vec![now()],
+        Item::MouseKeyboard if crate::modules::gameinput::mouse::controls_mode() == crate::modules::gameinput::mouse::ControlsMode::Pad => {
+            vec![fixed("LARP_CONTROLS")]
+        }
+        Item::MouseKeyboard => vec![now()],
         Item::Runner(i) => {
             let mut b = vec![next()];
             if super::super::runner::OPTIONS[i].experimental {
@@ -56,19 +60,27 @@ fn badges(s: &State, item: Item) -> Vec<(String, Tone)> {
         }
         Item::Offset(axis) if super::super::position::fixed(axis) => vec![fixed(axis.var())],
         Item::Offset(_) => vec![now()],
-        Item::Export | Item::Import | Item::Restart | Item::Profile(_) | Item::SaveNow | Item::SaveLast | Item::PlaceReset => Vec::new(),
+        Item::Export
+        | Item::Import
+        | Item::Restart
+        | Item::Profile(_)
+        | Item::SaveNow
+        | Item::SaveLast
+        | Item::PlaceReset
+        | Item::ControlsReset
+        | Item::StandardFps => Vec::new(),
     }
 }
 
 /// The help's notes without what a badge already says.
-fn notes(s: &State, item: Item, plum: &[String]) -> Vec<String> {
+fn notes(s: &State, item: Item, all: &[String]) -> Vec<String> {
     let said: Vec<String> = match item {
         Item::Opt(o) => vec![super::super::file::when_localized(s.opts[o].when(s.live))],
         Item::Runner(_) => vec![t("t2.badge.next").to_owned()],
         _ => vec![t("look.console.next").to_owned()],
     };
     let mut out = Vec::new();
-    for note in plum {
+    for note in all {
         let (first, second) = note.split_once('\t').unwrap_or((note.as_str(), ""));
         for part in [first, second] {
             let part = part.trim();
@@ -81,32 +93,44 @@ fn notes(s: &State, item: Item, plum: &[String]) -> Vec<String> {
 }
 
 fn menu_view(s: &State) -> MenuView {
-    let plum = super::view(s);
+    let view = super::view(s);
     let all = tabs(s);
     let tab = s.menu.look.tab.min(all.len() - 1);
     let list = rows(&all[tab]);
     let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
-    // The plum view's lines are this tab's sections, each a heading then its rows, in order.
-    let mut lines = Vec::with_capacity(plum.lines.len());
+    // The view's lines are this tab's sections, each a heading then its rows, in order.
+    let mut lines = Vec::with_capacity(view.lines.len());
     let mut items = list.iter();
     let mut sections = all[tab].sections.iter();
     let mut picked_label = String::new();
-    for (n, line) in plum.lines.iter().enumerate() {
+    for (n, line) in view.lines.iter().enumerate() {
         match line {
-            Line::Heading(_) => {
+            Line::Heading => {
                 let title = sections.next().map_or("", |sec| t(sec.title));
                 lines.push(T2Line::Section(title.to_owned()));
             }
             Line::Row { label, value, values, control, dim, pending } => {
                 let item = items.next().copied();
-                if n == plum.picked {
+                if n == view.picked {
                     picked_label = label.clone();
                 }
                 let (control, value, dot) = match (item, control) {
                     (Some(Item::Profile(_)), _) if value == t("t2.profile.active") => (T2Control::Info, value.clone(), Some(Tone::Ok)),
-                    (Some(Item::Profile(_) | Item::SaveNow | Item::Export | Item::Import | Item::Restart | Item::PlaceReset), _) => {
-                        (T2Control::Action, value.clone(), None)
-                    }
+                    (
+                        Some(
+                            Item::Profile(_)
+                            | Item::SaveNow
+                            | Item::Export
+                            | Item::Import
+                            | Item::Restart
+                            | Item::PlaceReset
+                            | Item::ControlsReset
+                            | Item::StandardFps,
+                        ),
+                        _,
+                    ) => (T2Control::Action, value.clone(), None),
+                    // A key: its name, Enter to change it.
+                    (Some(Item::Bind(_)), _) => (T2Control::Choice { many: false }, value.clone(), None),
                     // Stepped by left and right: its arrows, unless the environment fixes it.
                     (Some(Item::Offset(_)), _) => (T2Control::Choice { many: !*dim }, value.clone(), None),
                     (Some(Item::SaveLast), _) => (T2Control::Info, value.clone(), None),
@@ -119,28 +143,38 @@ fn menu_view(s: &State) -> MenuView {
         }
     }
     let item = list.get(at).copied();
-    let choosing = plum.choosing.map(|cursor| Choosing {
+    let choosing = view.choosing.map(|cursor| Choosing {
         title: picked_label.clone(),
         caption: t("t2.choose.caption").to_owned(),
-        options: plum.options.clone(),
+        options: view.options.clone(),
         cursor,
     });
     let help = Help {
         title: picked_label,
-        text: plum.help_text.clone(),
+        text: view.help_text.clone(),
         badges: item.map(|i| badges(s, i)).unwrap_or_default(),
-        notes: item.map(|i| notes(s, i, &plum.notes)).unwrap_or_default(),
+        notes: item.map(|i| notes(s, i, &view.notes)).unwrap_or_default(),
     };
     let note = match &s.menu.note {
         Some(n) => Some((n.clone(), Tone::Plain)),
-        None => plum.foot_note.clone().map(|n| (n, Tone::Wait)),
+        None => view.foot_note.clone().map(|n| (n, Tone::Wait)),
     };
-    let hints = if choosing.is_some() {
+    let hints = if s.menu.rebind.is_some() {
+        // Waiting for the new key: Escape (or B) cancels; the note says Delete unbinds.
+        vec![(Key::Back, t("t2.hint.cancel").to_owned())]
+    } else if choosing.is_some() {
         vec![(Key::Move, t("t2.hint.browse").to_owned()), (Key::Confirm, t("t2.hint.confirm").to_owned()), (Key::Back, t("t2.hint.cancel").to_owned())]
     } else if matches!(item, Some(Item::Offset(_))) {
         // A stepped row: Enter does nothing there; Shift or a trigger takes ten steps at a time.
         vec![
             (Key::Step, t("t2.hint.coarse").to_owned()),
+            (Key::Back, t("t2.hint.close").to_owned()),
+            (Key::Reset, t("t2.hint.default").to_owned()),
+            (Key::ResetAll, t("look.foot.reset_all").to_owned()),
+        ]
+    } else if matches!(item, Some(Item::Bind(_))) {
+        vec![
+            (Key::Confirm, t("t2.hint.rebind").to_owned()),
             (Key::Back, t("t2.hint.close").to_owned()),
             (Key::Reset, t("t2.hint.default").to_owned()),
             (Key::ResetAll, t("look.foot.reset_all").to_owned()),
@@ -161,7 +195,7 @@ fn menu_view(s: &State) -> MenuView {
         tabs: all.iter().map(|tb| t(tb.name).to_owned()).collect(),
         tab,
         lines,
-        picked: plum.picked,
+        picked: view.picked,
         help,
         choosing,
         hints,
@@ -177,14 +211,14 @@ fn menu_view(s: &State) -> MenuView {
             shift: t("t2.key.shift").to_owned(),
         },
         note,
-        confirm: plum.ask_reset.then(|| Confirm {
+        confirm: view.ask_reset.then(|| Confirm {
             title: t("look.reset.title").to_owned(),
             text: t("look.reset.text").to_owned(),
             yes: t("look.reset.yes").to_owned(),
             no: t("look.reset.no").to_owned(),
         }),
-        see: plum.see,
-        text_scale: plum.text,
+        see: view.see,
+        text_scale: view.text,
     }
 }
 

@@ -71,7 +71,6 @@ fn display(device: Device) -> MenuView {
         Line::Section("Langue".into()),
         row("Langue", "Français", Control::Choice { many: true }),
         Line::Section("Menu".into()),
-        row("Style du menu", "T2's Daddy", Control::Choice { many: true }),
         row("Transparence", "20 %", Control::Choice { many: true }),
         row("Taille du texte", "Petite", Control::Choice { many: true }),
         row("Exporter les réglages", "Exporter", Control::Action),

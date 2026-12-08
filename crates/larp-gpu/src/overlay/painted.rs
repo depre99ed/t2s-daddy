@@ -1,12 +1,8 @@
-//! The small performance panel, painted: the frame thread only records frame times ([`frame`]); a
-//! thread of its own paints the panel twice a second (GDI, Windows' own fonts) into a picture the
-//! overlay blends over the output. The drawing is the author's own, ported from his panels for
-//! VIctory and Darner (`painted/*`). While the settings menu's rows of its place and size are
-//! picked, another thread paints it at each change, F9 off or not ([`preview`]).
-
-mod canvas;
-mod paint;
-mod small;
+//! The performance strip's frames and painting: the frame thread only records frame times
+//! ([`frame`]); a thread of its own paints the strip twice a second in T2's Daddy's look
+//! (`super::t2::stats`) into a picture the overlay blends over the output. While the settings
+//! menu's rows of its place, size, figures or colours are picked, another thread paints it at each
+//! change, F9 off or not ([`preview`]).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +10,21 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use paint::Snapshot;
+/// The figures the strip is painted from, taken every half second.
+#[derive(Clone)]
+pub(super) struct Snapshot {
+    /// The title's frame rate, its frame time and the 1 % low's rate.
+    pub(super) fps: f64,
+    pub(super) frame_ms: f64,
+    pub(super) low1_fps: f64,
+    /// Frame generation: frames shown for each of the title's (0: off), and whether it is AMD's.
+    pub(super) generation: (u32, bool),
+    /// The frames a second the screen shows (generated ones included).
+    pub(super) screen_fps: f64,
+    /// Whether any frame counts yet (until then the 1 % low is left out).
+    pub(super) counted: bool,
+    pub(super) height: u32,
+}
 
 /// How often the panel is painted anew.
 const EVERY: Duration = Duration::from_millis(500);
@@ -44,7 +54,7 @@ struct Recorder {
 
 static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
 
-/// One of the title's frames reached the host's present, while the small panel shows.
+/// One of the title's frames reached the host's present, while the strip shows.
 pub(super) fn frame(presents: u64) {
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     // The size is read again under the lock that hiding the panel takes: a present that read it
@@ -83,10 +93,10 @@ pub(super) fn frame(presents: u64) {
     let _ = r.to_paint.send(snapshot);
 }
 
-/// F9 or the menu changed the panel's size to `size`: the record goes with the panel.
+/// F9 or the menu showed or hid the strip (`size`): the record goes with the strip.
 pub(super) fn sized(size: super::perf::Size) {
-    // Under the record's lock, with the painting thread's showing the picture: what it paints for
-    // the size left is not shown after this.
+    // Under the record's lock, with the painting thread's showing the picture: what it paints
+    // before the strip is hidden is not shown after this.
     let mut held = RECORDER.lock().unwrap_or_else(|e| e.into_inner());
     if size != super::perf::Size::Small {
         *held = None;
@@ -167,19 +177,13 @@ fn paint_loop(from: Receiver<Snapshot>) {
     }
 }
 
-/// The strip for `s`, in the look chosen, at the panels' size: its size and straight-alpha pixels.
+/// The strip for `s` at the panels' size: its size and straight-alpha pixels.
 fn paint_strip(s: &Snapshot) -> (u32, u32, Vec<[u8; 4]>) {
-    if larp_look() {
-        let mut canvas = small::paint(s, s.height);
-        shade(&mut canvas.px, canvas.w, |_| 0.9 * super::panels::opacity());
-        (canvas.w, canvas.h, straight(&canvas.px))
-    } else {
-        t2_strip(s)
-    }
+    t2_strip(s)
 }
 
-/// The strip shown while the settings menu's rows of the panel's place and size are picked
-/// ([`preview`]): whether it is wanted, and the asks so far (each paints it again).
+/// The strip shown while the settings menu's rows of the strip's place, size, figures or colours
+/// are picked ([`preview`]): whether it is wanted, and the asks so far (each paints it again).
 struct Preview {
     on: bool,
     asked: u64,
@@ -197,7 +201,7 @@ fn preview_state() -> std::sync::MutexGuard<'static, Preview> {
     PREVIEW.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The menu's rows of the strip's place or size are picked (`on`, at each change and each second
+/// The menu's rows of the strip's place, size, figures or colours are picked (`on`, at each change and each second
 /// the menu is shown again), or no longer: while they are, the strip shows where it goes, F9 off
 /// or not, painted on a thread of its own. When they no longer are, the strip goes if F9 has it
 /// off; F9's own strip goes on as it was.
@@ -234,14 +238,10 @@ fn preview_loop() {
             p.asked
         };
         done = asked;
-        if super::perf::size() == super::perf::Size::Medium {
-            continue;
-        }
         let output = super::last_output();
         let strip = Arc::new(paint_strip(&preview_snapshot(output.1)));
         let p = preview_state();
-        // The medium panel, when it is the one shown, keeps its place: it shows where it goes.
-        if p.on && p.asked == asked && super::perf::size() != super::perf::Size::Medium {
+        if p.on && p.asked == asked {
             PREVIEW_FOR.store(0, Ordering::Relaxed);
             super::show_painted_in_corner(Arc::new(move |w, h| {
                 if (w, h) == output {
@@ -285,12 +285,6 @@ fn preview_snapshot(height: u32) -> Snapshot {
     }
 }
 
-/// Whether the strip keeps LarpCity's own drawing (`LARP_PANEL_LOOK=larp`) instead of T2's Daddy's.
-fn larp_look() -> bool {
-    static READ: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *READ.get_or_init(|| std::env::var("LARP_PANEL_LOOK").is_ok_and(|v| v.trim().eq_ignore_ascii_case("larp")))
-}
-
 /// The strip in T2's Daddy's look (`super::t2::stats`), with the card's figures read here, on the
 /// painting thread: its busy share (the frame line's), its draw (NVIDIA's library) and its memory
 /// (DXGI), the last two only with the strip's detail on.
@@ -312,50 +306,6 @@ fn t2_strip(s: &Snapshot) -> (u32, u32, Vec<[u8; 4]>) {
         detail,
     };
     super::t2::stats::paint(&figures, s.height, panels::scale())
-}
-
-/// The background's colour gradient under a premultiplied picture `w` wide, `strength(row)` (0 to
-/// 1) at each row.
-fn shade(px: &mut [u8], w: u32, strength: impl Fn(usize) -> f32) {
-    // The colour chosen in the menu, at the picture's corners (top left, top right, bottom left,
-    // bottom right).
-    let colour = super::panels::background();
-    let rows = px.len() / (w as usize * 4).max(1);
-    for (y, row) in px.chunks_exact_mut((w * 4) as usize).enumerate() {
-        let s = strength(y).clamp(0.0, 1.0);
-        if s <= 0.0 {
-            continue;
-        }
-        let fy = y as f32 / rows.max(2).saturating_sub(1) as f32;
-        for (x, p) in row.chunks_exact_mut(4).enumerate() {
-            let fx = x as f32 / w.max(2).saturating_sub(1) as f32;
-            let a = f32::from(p[3]) / 255.0;
-            let under = s * (1.0 - a);
-            for i in 0..3 {
-                let top = colour[0][i] + (colour[1][i] - colour[0][i]) * fx;
-                let bottom = colour[2][i] + (colour[3][i] - colour[2][i]) * fx;
-                let at = top + (bottom - top) * fy;
-                p[i] = (f32::from(p[i]) + under * at).round().min(255.0) as u8;
-            }
-            p[3] = ((a + under) * 255.0).round() as u8;
-        }
-    }
-}
-
-/// Premultiplied RGBA bytes as straight-alpha pixels.
-fn straight(px: &[u8]) -> Vec<[u8; 4]> {
-    px.chunks_exact(4)
-        .map(|p| {
-            let a = p[3];
-            if a == 0 {
-                [0, 0, 0, 0]
-            } else {
-                let un =
-                    |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
-                [un(p[0]), un(p[1]), un(p[2]), a]
-            }
-        })
-        .collect()
 }
 
 /// A painter for the overlay giving `strip`, if it was painted for that output.
@@ -395,57 +345,5 @@ mod tests {
         let mut r = recorder_with(200);
         r.minute[0].1 = 90.0;
         assert_eq!(r.snapshot(2000.0, 0).low1_fps, 20.0);
-    }
-
-    /// The panel over a grey picture, at several screens' sizes, written where
-    /// `LARP_PANEL_PICTURES` says (nothing is written without it).
-    #[test]
-    fn pictures() {
-        let Some(dir) = std::env::var_os("LARP_PANEL_PICTURES") else {
-            return;
-        };
-        for (w, h) in [
-            (1280u32, 720u32),
-            (1920, 1080),
-            (2560, 1440),
-            (3840, 2160),
-            (2560, 1600),
-        ] {
-            let s = Snapshot {
-                fps: 60.0,
-                frame_ms: 16.7,
-                low1_fps: 56.0,
-                generation: (2, false),
-                screen_fps: 120.0,
-                counted: true,
-                height: h,
-            };
-            let mut canvas = small::paint(&s, h);
-            shade(&mut canvas.px, canvas.w, |_| {
-                0.9 * super::super::panels::opacity()
-            });
-            let shown = straight(&canvas.px);
-            let mut px = vec![[70u8, 80, 90]; (w * h) as usize];
-            let (x0, y0) =
-                super::super::panels::place((canvas.w, canvas.h), (w, h), super::super::panels::margin(h));
-            for y in 0..canvas.h.min(h.saturating_sub(y0)) {
-                for x in 0..canvas.w.min(w.saturating_sub(x0)) {
-                    let [r, g, b, a] = shown[(y * canvas.w + x) as usize];
-                    let d = &mut px[((y0 + y) * w + x0 + x) as usize];
-                    let mix = |o: u8, c: u8| {
-                        ((u32::from(c) * u32::from(a) + u32::from(o) * (255 - u32::from(a))) / 255)
-                            as u8
-                    };
-                    *d = [mix(d[0], r), mix(d[1], g), mix(d[2], b)];
-                }
-            }
-            let mut out = format!("P6 {w} {h} 255\n").into_bytes();
-            out.extend(px.iter().flatten());
-            std::fs::write(
-                std::path::Path::new(&dir).join(format!("small-{w}x{h}.ppm")),
-                out,
-            )
-            .expect("written");
-        }
     }
 }

@@ -41,7 +41,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
+use larp_gpu::overlay;
+use larp_gpu::overlay::t2::menu::Tone;
 
 use events::Field;
 use game_state::{Answer, GameState, Link, Reason, View};
@@ -704,7 +705,7 @@ impl Assist {
         self.request = Some(Request { origin, via_pad, at: now, queued: false });
         self.toast = Some(Toast {
             text: larp_core::i18n::text("save.requested").to_owned(),
-            tone: Tone::Text,
+            tone: Tone::Plain,
             until: now + REQUESTED_SHOWS,
         });
     }
@@ -722,7 +723,7 @@ impl Assist {
         );
         self.request = None;
         let why = larp_core::i18n::text(reason.text_key());
-        self.toast(now, larp_core::i18n::format("save.refused", &[&why]), Tone::Fixed);
+        self.toast(now, larp_core::i18n::format("save.refused", &[&why]), Tone::Wait);
     }
 
     fn toast(&mut self, now: Instant, text: String, tone: Tone) {
@@ -817,7 +818,7 @@ impl Assist {
         self.last_save = Some(now);
         let Some(request) = self.request.filter(|request| request.queued) else { return "game" };
         self.request = None;
-        self.toast(now, larp_core::i18n::text("save.saved").to_owned(), Tone::Now);
+        self.toast(now, larp_core::i18n::text("save.saved").to_owned(), Tone::Ok);
         self.refresh_notice(now);
         request.origin.word()
     }
@@ -831,7 +832,7 @@ impl Assist {
         if self.request.is_some_and(|request| request.queued) {
             self.request = None;
             let code = format!("0x{:08X}", hresult as u32);
-            self.toast(now, larp_core::i18n::format("save.failed", &[&code]), Tone::Fixed);
+            self.toast(now, larp_core::i18n::format("save.failed", &[&code]), Tone::Wait);
             self.refresh_notice(now);
         }
     }
@@ -844,34 +845,19 @@ impl Assist {
         }
         let wanted = match (&self.toast, &self.prompt) {
             (Some(toast), _) => Some((toast.text.clone(), toast.tone)),
-            (None, Some((_, text))) => Some((text.clone(), Tone::Text)),
+            (None, Some((_, text))) => Some((text.clone(), Tone::Plain)),
             (None, None) => None,
         };
         if wanted != self.shown {
             match &wanted {
-                // T2's Daddy's notice (Inter, the launcher's palette); the text panel without its fonts.
-                Some((text, tone)) if larp_gpu::overlay::t2::text::ready() => {
-                    let tone = match tone {
-                        Tone::Now => larp_gpu::overlay::t2::menu::Tone::Ok,
-                        Tone::Fixed | Tone::Later => larp_gpu::overlay::t2::menu::Tone::Wait,
-                        _ => larp_gpu::overlay::t2::menu::Tone::Plain,
-                    };
-                    larp_gpu::overlay::t2::notice::show(text, tone);
+                // T2's Daddy's notice: Inter, the launcher's palette, a dot of the state's colour.
+                Some((text, tone)) => {
+                    overlay::t2::notice::show(text, *tone);
                 }
-                Some((text, tone)) => overlay::show_notice(notice(text, *tone)),
                 None => overlay::hide_notice(),
             }
             self.shown = wanted;
         }
-    }
-}
-
-/// The notice's panel: one line.
-fn notice(text: &str, tone: Tone) -> Panel {
-    let columns = larp_core::i18n::display_width(text).clamp(1, 120) as u16;
-    Panel {
-        columns,
-        rows: vec![Row { band: Band::Plain, spans: vec![Span { column: 0, text: text.to_owned(), tone }] }],
     }
 }
 

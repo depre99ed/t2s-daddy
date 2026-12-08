@@ -644,13 +644,6 @@ pub fn hide_menu() {
     super::super::hide_side();
 }
 
-/// Another look takes the menu's place: nothing painted here shows from now on.
-pub fn forget_menu() {
-    let mut a = asked();
-    a.wanted = false;
-    a.fresh = false;
-}
-
 fn paint_loop() {
     loop {
         let (view, output) = {

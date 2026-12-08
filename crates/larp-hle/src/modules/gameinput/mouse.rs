@@ -1272,27 +1272,9 @@ pub(crate) fn adjust_sensitivity(factor: f32) -> f32 {
     next
 }
 
-pub(crate) fn set_invert_y(on: bool) -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
-        s.invert_y = on;
-        let val = if on { "1" } else { "0" };
-        s.entries.insert("invert_y".to_owned(), val.to_owned());
-        s.raw_text = upsert_ini_key(&s.raw_text, "invert_y", &[], val);
-    })
-}
-
 pub(crate) fn wheel_invert() -> bool {
     let _ = load_config();
     WHEEL_INVERT.load(Ordering::Relaxed)
-}
-
-pub(crate) fn set_wheel_invert(on: bool) -> Result<PathBuf, String> {
-    mutate_and_save(|s| {
-        s.wheel_invert = on;
-        let val = if on { "1" } else { "0" };
-        s.entries.insert("wheel_invert".to_owned(), val.to_owned());
-        s.raw_text = upsert_ini_key(&s.raw_text, "wheel_invert", &[], val);
-    })
 }
 
 pub(crate) fn set_vehicle_auto_center_mode(mode: AutoCenterMode) -> Result<PathBuf, String> {

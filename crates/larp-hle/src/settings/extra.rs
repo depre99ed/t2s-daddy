@@ -1,4 +1,4 @@
-//! The new look's rows for what the layer reads at its start from
+//! The menu's rows for what the layer reads at its start from
 //! elsewhere than the settings file: the start options kept in the menu's
 //! own file (read by `larp run` before the title starts, the environment
 //! and the command line going first), the mouse and camera lines of
@@ -79,14 +79,14 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "perf_overlay",
         store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        values: &[("0", "menu.choice.off"), ("mini", "menu.choice.on")],
         first: Some("LARP_PERF_OVERLAY"),
     },
     Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("LARP_NO_ADVISOR") },
     Start {
         key: "panel_shown",
         store: Store::Menu,
-        values: &[("0", "menu.choice.off"), ("mini", "look.perf.small"), ("1", "look.perf.medium")],
+        values: &[("0", "menu.choice.off"), ("mini", "menu.choice.on")],
         first: None,
     },
     Start {
@@ -256,7 +256,6 @@ pub(super) fn keep_panel(s: &mut State, size: larp_gpu::overlay::perf::Size) {
     let value = match size {
         Size::Off => None,
         Size::Small => Some("mini"),
-        Size::Medium => Some("1"),
     };
     menu::set_value(s, "perf_overlay", value);
     println!("settings       menu: perf_overlay kept for the next start -> {}", value.unwrap_or("0"));
@@ -280,10 +279,12 @@ pub(super) fn current(s: &State, i: usize) -> usize {
 }
 
 /// A kept value as the panels read it: the anchor by its name now (`right` was the top right
-/// corner), the size on its steps, so that the row shows what is in place.
+/// corner), the size on its steps, the strip shown at the start (`1`, the medium panel it once
+/// was, is the strip now), so that the row shows what is in place.
 fn as_read(key: &str, kept: String) -> String {
     use larp_gpu::overlay::panels;
     match key {
+        "perf_overlay" if larp_gpu::overlay::perf::shown_at_start(&kept) => "mini".to_owned(),
         "panel_corner" => panels::anchor_of(&kept).map_or(kept, |i| panels::ANCHORS[i].to_owned()),
         "panel_scale" => panels::scale_of(&kept).to_string(),
         _ => kept,

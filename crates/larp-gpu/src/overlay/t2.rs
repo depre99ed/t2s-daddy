@@ -1,12 +1,14 @@
-//! T2's Daddy's own look for the layer's panels: the settings menu as a panel on the right
-//! ([`menu`]), the F9 stats strip in a corner ([`stats`]) and the notices at the top ([`notice`]),
-//! in Inter and the launcher's palette (`tokens`). Painted on the processor into pictures the
-//! overlay blends over the frame, never on the title's threads.
+//! T2's Daddy's look for everything the layer draws over the game: the settings menu as a panel on
+//! the right ([`menu`]), the F9 stats strip in a corner ([`stats`]), the notices ([`notice`]) and
+//! the pipelines' progress at the start ([`progress`]) at the top, in Inter and the launcher's
+//! palette (`tokens`). Painted on the processor into pictures the overlay blends over the frame,
+//! never on the title's threads.
 
 mod canvas;
 pub mod menu;
 pub mod notice;
 pub(crate) mod power;
+pub(crate) mod progress;
 pub(crate) mod stats;
 pub mod text;
 mod tokens;
