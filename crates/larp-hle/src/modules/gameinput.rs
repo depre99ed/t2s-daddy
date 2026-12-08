@@ -417,11 +417,21 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// Both bumpers: what the save assist's chord and the F10 menu's start with.
+const BUMPERS: u32 = LEFT_SHOULDER | RIGHT_SHOULDER;
+
 /// The save assist's chord, by position (SDL's and XInput's pads alike): LB +
 /// RB + d-pad down (L1 + R1 + down on a PlayStation pad), held
 /// [`crate::save_assist::CHORD_HOLD`].
-const SAVE_BUMPERS: u32 = LEFT_SHOULDER | RIGHT_SHOULDER;
+const SAVE_BUMPERS: u32 = BUMPERS;
 const SAVE_CHORD: u32 = SAVE_BUMPERS | DOWN;
+
+/// Whether `buttons` hold the whole of `chord` (both bumpers and its d-pad direction) and not the
+/// other chord's direction: LB + RB + up and LB + RB + down are never both whole.
+fn chord_whole(buttons: u32, chord: u32) -> bool {
+    let other = if chord & UP != 0 { DOWN } else { UP };
+    buttons & chord == chord && buttons & other == 0
+}
 
 /// `LARP_SAVE_ASSIST=1` (off by default: then nothing here changes the poll):
 /// the chord and the save key (`crate::save_assist::key`) ask the title to
@@ -429,13 +439,13 @@ const SAVE_CHORD: u32 = SAVE_BUMPERS | DOWN;
 /// moment the chord is whole until they are let go, nor the d-pad's down
 /// while both bumpers are held on a pad (what the chord adds last). The
 /// bumpers held before the chord is whole do reach it (aim, the wheel), as
-/// with the F10 menu's chord. Nothing is taken while the menu is open.
+/// with the F10 menu's chord ([`menu_chord`]). Nothing is taken while the menu is open.
 fn save_keys(mut pads: [Option<PadState>; PADS], mut keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
     use crate::save_assist as save;
     if !save::takes_input() || crate::settings::is_open() {
         return (pads, keys);
     }
-    let whole = pads.iter().flatten().any(|p| p.buttons & SAVE_CHORD == SAVE_CHORD);
+    let whole = pads.iter().flatten().any(|p| chord_whole(p.buttons, SAVE_CHORD));
     let part = pads.iter().flatten().any(|p| p.buttons & SAVE_CHORD != 0);
     let key = save::key();
     let key_down = key.is_some_and(|vk| keys.iter().any(|k| k.virtual_key == vk));
@@ -451,6 +461,97 @@ fn save_keys(mut pads: [Option<PadState>; PADS], mut keys: Vec<KeyState>) -> ([O
         keys.retain(|k| k.virtual_key != vk);
     }
     (pads, keys)
+}
+
+/// The F10 menu's chord on a pad, by position (SDL's and XInput's pads alike): LB + RB + d-pad up
+/// (L1 + R1 + up on a PlayStation pad), held [`MENU_CHORD_HOLD`]. It opens the menu, and closes it
+/// when it is open. (View + Menu, the chord before, switches applications on some PCs.)
+const MENU_CHORD: u32 = BUMPERS | UP;
+/// How long the menu's chord is held before the menu opens or closes: shorter than the save
+/// chord's second, long enough that a brush of the three buttons does nothing.
+const MENU_CHORD_HOLD: Duration = Duration::from_millis(400);
+/// After the menu's chord broke, how long at most its buttons are still held back from the title
+/// (less once each is up).
+const MENU_CHORD_RELEASE: Duration = Duration::from_millis(350);
+
+/// The menu chord's state across polls.
+struct MenuChord {
+    /// Since when the chord is whole.
+    since: Option<Instant>,
+    /// Its buttons are held back from the title until then.
+    hide_until: Option<Instant>,
+}
+
+impl MenuChord {
+    /// One poll: `whole`, the chord is held on a pad; `part`, one of its buttons is. Returns
+    /// whether its three buttons are held back (from the title and from the menu's own actions),
+    /// and whether the chord is down: whole for [`MENU_CHORD_HOLD`] or more (the menu opens or
+    /// closes as it goes down, once a hold).
+    fn step(&mut self, now: Instant, whole: bool, part: bool) -> (bool, bool) {
+        if whole {
+            let since = *self.since.get_or_insert(now);
+            self.hide_until = Some(now + MENU_CHORD_RELEASE);
+            return (true, now.saturating_duration_since(since) >= MENU_CHORD_HOLD);
+        }
+        self.since = None;
+        if !part {
+            self.hide_until = None;
+        }
+        (self.hide_until.is_some_and(|until| now < until), false)
+    }
+}
+
+static MENU_CHORD_HELD: Mutex<MenuChord> = Mutex::new(MenuChord { since: None, hide_until: None });
+
+/// The menu chord's share of a poll: whether it is down (held long enough, [`MenuChord::step`]),
+/// and the pads without what it takes. Neither the title nor the menu is given d-pad up while both
+/// bumpers are held on a pad (what the chord adds last), nor any of its three buttons from the
+/// moment it is whole until they are let go (at most [`MENU_CHORD_RELEASE`] after it broke). The
+/// bumpers held before it is whole do reach the title (aim, the wheel), and the menu (its tabs).
+fn menu_chord(mut pads: [Option<PadState>; PADS]) -> ([Option<PadState>; PADS], bool) {
+    let whole = pads.iter().flatten().any(|p| chord_whole(p.buttons, MENU_CHORD));
+    let part = pads.iter().flatten().any(|p| p.buttons & MENU_CHORD != 0);
+    let (hide, down) = lock(&MENU_CHORD_HELD).step(Instant::now(), whole, part);
+    for pad in pads.iter_mut().flatten() {
+        if hide {
+            pad.buttons &= !MENU_CHORD;
+        } else if pad.buttons & BUMPERS == BUMPERS {
+            pad.buttons &= !UP;
+        }
+    }
+    (pads, down)
+}
+
+#[cfg(test)]
+#[test]
+fn the_menu_chord_goes_down_after_its_hold_and_holds_its_buttons_back() {
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let mut chord = MenuChord { since: None, hide_until: None };
+    // Bumpers first: nothing held back as a whole, not down.
+    assert_eq!(chord.step(at(0), false, true), (false, false));
+    // Whole: held back at once, down after 0.4 s and while it stays whole.
+    assert_eq!(chord.step(at(100), true, true), (true, false));
+    assert_eq!(chord.step(at(499), true, true), (true, false));
+    assert_eq!(chord.step(at(500), true, true), (true, true));
+    assert_eq!(chord.step(at(900), true, true), (true, true));
+    // Up let go, bumpers still held: held back a moment, then given back; no longer down.
+    assert_eq!(chord.step(at(1000), false, true), (true, false));
+    assert_eq!(chord.step(at(1350), false, true), (false, false));
+    // Whole again: a new hold of its own.
+    assert_eq!(chord.step(at(1400), true, true), (true, false));
+    assert_eq!(chord.step(at(1800), true, true), (true, true));
+    // All let go: nothing held back.
+    assert_eq!(chord.step(at(1850), false, false), (false, false));
+    // A brush of the three buttons, shorter than the hold, never goes down.
+    assert_eq!(chord.step(at(2000), true, true), (true, false));
+    assert_eq!(chord.step(at(2300), false, false), (false, false));
+    // The two chords' directions: one whole at a time, never both.
+    assert!(chord_whole(BUMPERS | UP, MENU_CHORD) && !chord_whole(BUMPERS | UP, SAVE_CHORD));
+    assert!(chord_whole(BUMPERS | DOWN, SAVE_CHORD) && !chord_whole(BUMPERS | DOWN, MENU_CHORD));
+    assert!(!chord_whole(BUMPERS | UP | DOWN, MENU_CHORD) && !chord_whole(BUMPERS | UP | DOWN, SAVE_CHORD));
+    // View + Menu, the chord before, is no chord now.
+    assert!(!chord_whole(VIEW | MENU, MENU_CHORD) && !chord_whole(LEFT_SHOULDER | RIGHT_SHOULDER | VIEW, MENU_CHORD));
 }
 
 /// The title's last motor levels per pad, as [`Hub::rumble`] last took them
@@ -499,9 +600,10 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 }
 
 /// The settings menu's share of a poll (`crate::settings`): the actions
-/// held on the host's pads and keyboard. While the menu takes the input
-/// the title gets pads at rest and no keys.
-fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
+/// held on the host's pads and keyboard, and `chord`, the menu's pad chord
+/// down ([`menu_chord`]: the pads come without what it takes). While the menu
+/// takes the input the title gets pads at rest and no keys.
+fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState], chord: bool) -> bool {
     use crate::settings as menu;
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
@@ -542,16 +644,12 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
         .iter()
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
+    // The pads' toggle for the F10 menu: LB + RB + d-pad up held a moment ([`menu_chord`]),
+    // F10's twin while it stays down (the menu turns on its press).
+    if chord {
+        held |= menu::TOGGLE;
+    }
     for pad in pads.iter().flatten() {
-        // Controller toggle for the F10 settings menu (Issue #32):
-        // View + Menu (Back+Start / Create+Options) or LB + RB + View.
-        const CHORD_VIEW_MENU: u32 = VIEW | MENU;
-        const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
-        if (pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
-            || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
-        {
-            held |= menu::TOGGLE;
-        }
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
         // Either trigger held: a stepped row's large step.
         if pad.left_trigger > 0.5 || pad.right_trigger > 0.5 {
@@ -924,9 +1022,10 @@ impl Hub {
         let keys = record_keys(keys);
         let keys = perf_key(keys);
         let (pads, keys) = save_keys(pads, keys);
+        let (pads, chord) = menu_chord(pads);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
-        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+        let blocked = menu_input(&pads, &keys, chord) || larp_gpu::pipeline::holding_input();
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);

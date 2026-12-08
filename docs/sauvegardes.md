@@ -32,8 +32,11 @@ sauvegarde, ne la change pas d'emplacement, ne la re-signe pas.
   sont tenues ; les trois boutons dès que le combo est complet, jusqu'à ce
   qu'ils soient relâchés (0,35 s au plus après la fin du combo). LB et RB tenus
   *avant* que le combo soit complet passent au jeu (roue des armes, couverture),
-  comme pour le combo du menu F10 : relâchés sans mouvement de stick, ils ne
-  changent rien.
+  comme pour le combo du menu F10 (**LB + RB + croix haut maintenus 0,4 s**,
+  L1 + R1 + haut) : relâchés sans mouvement de stick, ils ne changent rien. Les
+  deux combos ne se confondent pas : haut et bas ensemble ne déclenchent ni l'un
+  ni l'autre, et la croix haut ne passe pas non plus au jeu tant que les deux
+  gâchettes hautes sont tenues.
 - Rien n'est pris quand le menu F10 est ouvert (LB/RB changent d'onglet, bas
   descend dans la liste).
 - Clavier : `LARP_SAVE_KEY`, à l'appui. Le jeu ne reçoit pas la touche.
