@@ -92,16 +92,40 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "panel_scale",
         store: Store::Menu,
-        values: &[("50", "50%"), ("60", "60%"), ("70", "70%"), ("80", "80%"), ("90", "90%"), ("100", "100%"), ("110", "110%"), ("120", "120%"), ("130", "130%"), ("140", "140%"), ("150", "150%")],
+        values: &[
+            ("50", "50%"),
+            ("60", "60%"),
+            ("70", "70%"),
+            ("80", "80%"),
+            ("90", "90%"),
+            ("100", "100%"),
+            ("110", "110%"),
+            ("120", "120%"),
+            ("130", "130%"),
+            ("140", "140%"),
+            ("150", "150%"),
+            ("160", "160%"),
+            ("170", "170%"),
+            ("180", "180%"),
+            ("190", "190%"),
+            ("200", "200%"),
+        ],
         first: Some("LARP_PANEL_SCALE"),
     },
+    // The panel's anchor: the corner's row it was, kept under its key so that a file written then
+    // is read as it was; its offset from there is `super::position`'s.
     Start {
         key: "panel_corner",
         store: Store::Menu,
         values: &[
             ("top-left", "look.corner.top_left"),
+            ("top-center", "look.corner.top_center"),
             ("top-right", "look.corner.top_right"),
+            ("middle-left", "look.corner.middle_left"),
+            ("center", "look.corner.center"),
+            ("middle-right", "look.corner.middle_right"),
             ("bottom-left", "look.corner.bottom_left"),
+            ("bottom-center", "look.corner.bottom_center"),
             ("bottom-right", "look.corner.bottom_right"),
         ],
         first: Some("LARP_PANEL_CORNER"),
@@ -252,12 +276,23 @@ pub(super) fn current(s: &State, i: usize) -> usize {
         Store::Menu => menu::value(s, o.key),
         Store::Controls => controls_value(o.key),
     };
-    kept.and_then(|k| o.values.iter().position(|(v, _)| *v == k)).unwrap_or_else(|| default_of(o))
+    kept.map(|k| as_read(o.key, k)).and_then(|k| o.values.iter().position(|(v, _)| *v == k)).unwrap_or_else(|| default_of(o))
+}
+
+/// A kept value as the panels read it: the anchor by its name now (`right` was the top right
+/// corner), the size on its steps, so that the row shows what is in place.
+fn as_read(key: &str, kept: String) -> String {
+    use larp_gpu::overlay::panels;
+    match key {
+        "panel_corner" => panels::anchor_of(&kept).map_or(kept, |i| panels::ANCHORS[i].to_owned()),
+        "panel_scale" => panels::scale_of(&kept).to_string(),
+        _ => kept,
+    }
 }
 
 /// The value an option has when the file has none: the first, but for the panels' size, whose
 /// default (100 %) is in the middle so that smaller sizes come before it.
-fn default_of(o: &Start) -> usize {
+pub(super) fn default_of(o: &Start) -> usize {
     if o.key == "panel_scale" { o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 }
 }
 
@@ -265,9 +300,14 @@ fn default_of(o: &Start) -> usize {
 pub(super) fn fixed(i: usize) -> bool {
     match STARTS[i].first {
         Some(first) if first.starts_with("--") => std::env::args().any(|a| a == first || a.starts_with(&format!("{first}="))),
-        Some(var) => std::env::var_os(var).is_some_and(|v| !v.is_empty()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).contains(&var),
+        Some(var) => fixed_by(var),
         None => false,
     }
+}
+
+/// Whether the variable `var` is set, other than by `larp run` from the menu's file.
+pub(super) fn fixed_by(var: &str) -> bool {
+    std::env::var_os(var).is_some_and(|v| !v.is_empty()) && !SET_BY_MENU.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|v| *v == var)
 }
 
 /// The variables `larp run` set from the menu's file (not fixed by the user).
@@ -601,6 +641,22 @@ mod tests {
         assert_eq!(after_again.as_deref(), Some("borderless"));
         assert_eq!(after_off, None);
         assert!(!file_off.contains("display_mode"), "{file_off:?}");
+    }
+
+    /// The anchor's row offers the panels' nine anchors in their order (the default first), each
+    /// named; the size's row every tenth from 50 % to 200 %, 100 % its default.
+    #[test]
+    fn the_panels_place_and_size_rows_offer_what_the_panels_take() {
+        use larp_gpu::overlay::panels;
+        let corner = &STARTS[start("panel_corner").expect("the anchor's row")];
+        let values: Vec<&str> = corner.values.iter().map(|v| v.0).collect();
+        assert_eq!(values, panels::ANCHORS);
+        assert!(corner.values.iter().all(|v| v.1.starts_with("look.corner.")));
+        let size = &STARTS[start("panel_scale").expect("the size's row")];
+        let values: Vec<u32> = size.values.iter().map(|v| v.0.parse().unwrap()).collect();
+        assert_eq!(values, (5..=20).map(|t| t * 10).collect::<Vec<u32>>());
+        assert!(values.iter().all(|&p| panels::scale_of(&p.to_string()) == p));
+        assert_eq!(size.values[default_of(size)].0, "100");
     }
 
     #[test]

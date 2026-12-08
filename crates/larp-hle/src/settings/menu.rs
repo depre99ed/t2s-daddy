@@ -30,6 +30,9 @@ pub const FIRST_PERSON: u32 = 0x200;
 pub const RESET: u32 = 0x400;
 /// Every option of the tab back to its default, asked first (Y on a pad, F).
 pub const RESET_ALL: u32 = 0x800;
+/// Held, left and right take a stepped row (the performance panel's offsets) ten steps at a time
+/// (Shift, or either trigger of a pad); nothing of its own.
+pub const COARSE: u32 = 0x1000;
 
 /// Whether the last press came from a pad (the new look shows its buttons).
 pub fn from_pad(pad: bool) {
@@ -158,6 +161,8 @@ pub(super) struct Menu {
     fps_changed: bool,
     /// The frame line's second the panel was last shown for (its frame rate is drawn again each).
     shown_second: u64,
+    /// [`COARSE`] held at the last poll: a stepped row's large step.
+    pub(super) coarse: bool,
 }
 
 /// The menu's own file as it stands: read once, then as changed.
@@ -499,7 +504,9 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return false;
     }
     let now = Instant::now();
-    let mut act = pressed;
+    // (Shift or a trigger only changes what left and right do.)
+    s.menu.coarse = held & COARSE != 0;
+    let mut act = pressed & !COARSE;
     match s.menu.repeat {
         _ if pressed & DIRECTIONS != 0 => {
             let d = pressed & DIRECTIONS;
@@ -538,7 +545,10 @@ pub(super) fn close(s: &mut State) {
     s.menu.note = None;
     s.menu.swallow = true;
     s.menu.swallow_until = Some(Instant::now() + SWALLOW_AT_MOST);
+    s.menu.coarse = false;
     super::look::hide();
+    // (The strip's preview goes with the menu; F9's own strip stays as it was.)
+    super::look::sync_preview(s);
     // A change that took effect at once: its frame rate, a few seconds after the game runs again.
     if s.menu.fps_changed
         && let Some(before) = s.menu.fps_before
@@ -1236,6 +1246,8 @@ fn show_controls(s: &State) {
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
 fn show(s: &State) {
+    // The performance strip shows where it goes while a row that places or sizes it is picked.
+    super::look::sync_preview(s);
     if !classic(s) && super::look::show(s) {
         return;
     }

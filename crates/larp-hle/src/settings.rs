@@ -23,6 +23,7 @@ mod extra;
 mod file;
 mod look;
 mod menu;
+mod position;
 mod profiles;
 mod runner;
 mod share;
@@ -35,7 +36,7 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_device, from_pad,
+    BACK, COARSE, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_device, from_pad,
     input, input_with_keys, is_open,
 };
 

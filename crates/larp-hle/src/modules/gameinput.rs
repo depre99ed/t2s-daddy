@@ -505,8 +505,8 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
     use crate::settings as menu;
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
-    // the row, the tab).
-    const KEYS: [(u8, u32); 15] = [
+    // the row, the tab), Shift (a stepped row's large step).
+    const KEYS: [(u8, u32); 18] = [
         (0x79, menu::TOGGLE),
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
@@ -522,6 +522,9 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
         (0x45, menu::NEXT_PAGE),
         (0x20, menu::RESET),
         (0x46, menu::RESET_ALL),
+        (0x10, menu::COARSE),
+        (0xA0, menu::COARSE),
+        (0xA1, menu::COARSE),
     ];
     const BUTTONS: [(u32, u32); 10] = [
         (UP, menu::UP),
@@ -550,6 +553,10 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
             held |= menu::TOGGLE;
         }
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
+        // Either trigger held: a stepped row's large step.
+        if pad.left_trigger > 0.5 || pad.right_trigger > 0.5 {
+            held |= menu::COARSE;
+        }
         // The left stick as a d-pad.
         for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
             if on {

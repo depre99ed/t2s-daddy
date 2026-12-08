@@ -24,6 +24,7 @@ use larp_game::settings::{SETTINGS, When};
 use crate::modules::gameinput::mouse::{self, AutoCenterMode, ControlsImport, Profile};
 
 use super::extra::{self, STARTS, Store};
+use super::position::{self, Axis};
 use super::{LAYER_KEYS, Pick, State, look, menu, parse as parse_choice, save};
 
 /// The columns a note has in the classic panel's one line.
@@ -104,6 +105,11 @@ pub(super) fn snapshot(s: &State) -> Vec<Entry> {
         if start.store == Store::Menu && !not_kept(start.key) {
             out.push(entry(MENU_SECTION, start.key, start.values[extra::current(s, i)].0));
         }
+    }
+    // The performance panel's offset from its anchor, as the menu's file keeps it.
+    for axis in [Axis::X, Axis::Y] {
+        let kept = menu::value(s, axis.key()).map_or(0, |v| larp_gpu::overlay::panels::offset_of(&v));
+        out.push(entry(MENU_SECTION, axis.key(), kept.to_string()));
     }
     let profile = mouse::profile();
     out.push(entry(CONTROLS_SECTION, "profile", profile.as_str()));
@@ -192,6 +198,16 @@ pub(super) enum MenuSet {
     See(u8),
     Text(&'static str),
     Console { series_s: bool },
+    /// The performance panel's offset from its anchor, in pixels of a 1080-row output.
+    Offset(Axis, i32),
+}
+
+/// An offset as an export writes it (`-120`, `+24`, `8px`), within what the panels take.
+fn offset_value(value: &str) -> Option<i32> {
+    let v = value.trim();
+    let v = v.strip_suffix("px").unwrap_or(v).trim();
+    let v = v.strip_prefix('+').unwrap_or(v);
+    v.parse::<i32>().ok().filter(|o| o.abs() <= larp_gpu::overlay::panels::OFFSET_MOST)
 }
 
 /// What an import will do, checked: nothing here is applied yet.
@@ -283,6 +299,10 @@ pub(super) fn plan(lines: &[Line]) -> Plan {
                     "series-s" => plan.menu.push(MenuSet::Console { series_s: true }),
                     "series-x" => plan.menu.push(MenuSet::Console { series_s: false }),
                     _ => bad(&mut plan),
+                },
+                key @ ("panel_x" | "panel_y") => match offset_value(&l.value) {
+                    Some(px) => plan.menu.push(MenuSet::Offset(if key == "panel_x" { Axis::X } else { Axis::Y }, px)),
+                    None => bad(&mut plan),
                 },
                 key => match STARTS.iter().position(|st| st.key == key && st.store == Store::Menu && !not_kept(key)) {
                     None => plan.ignored.push(name),
@@ -404,6 +424,15 @@ pub(super) fn apply(s: &mut State, mut plan: Plan) -> Outcome {
                 if menu::series_s(s) != series_s {
                     menu::switch_console(s);
                     restart = true;
+                }
+            }
+            MenuSet::Offset(axis, px) => {
+                if position::fixed(axis) {
+                    plan.skipped.push((format!("{MENU_SECTION}.{}", axis.key()), format!("fixed by {} in the environment", axis.var())));
+                    continue;
+                }
+                if position::kept(s, axis) != px {
+                    position::set(s, axis, px);
                 }
             }
         }
@@ -917,6 +946,29 @@ mod tests {
         let later = plan(&parse(text).unwrap());
         assert!(later.menu.is_empty());
         assert_eq!(later.skipped.len(), 1);
+    }
+
+    /// The panel's place goes with the export: its anchor as a start option, its offsets as
+    /// numbers; an offset that is no number, or past what the panels take, is skipped.
+    #[test]
+    fn the_panels_place_is_exported_and_imported() {
+        let e = vec![
+            entry(MENU_SECTION, "panel_corner", "bottom-center"),
+            entry(MENU_SECTION, "panel_scale", "180"),
+            entry(MENU_SECTION, "panel_x", "-120"),
+            entry(MENU_SECTION, "panel_y", "24"),
+        ];
+        let planned = plan(&parse(&render(&e)).unwrap());
+        assert!(planned.skipped.is_empty() && planned.ignored.is_empty(), "{:?} {:?}", planned.skipped, planned.ignored);
+        assert_eq!(planned.menu, [MenuSet::Offset(Axis::X, -120), MenuSet::Offset(Axis::Y, 24)]);
+        let starts: Vec<(&str, &str)> = planned.starts.iter().map(|&(i, v)| (STARTS[i].key, STARTS[i].values[v].0)).collect();
+        assert_eq!(starts, [("panel_corner", "bottom-center"), ("panel_scale", "180")]);
+        let text = "[larp-settings]\nversion = 1\n[menu]\npanel_x = far\npanel_y = 99999\npanel_corner = +8px\n";
+        let refused = plan(&parse(text).unwrap());
+        assert!(refused.menu.is_empty() && refused.starts.is_empty());
+        assert_eq!(refused.skipped.len(), 3, "{:?}", refused.skipped);
+        assert_eq!(offset_value("+8px"), Some(8));
+        assert_eq!(offset_value(" -16 "), Some(-16));
     }
 
     #[test]

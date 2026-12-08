@@ -11,7 +11,7 @@ fn row(label: &str, value: &str, control: Control) -> Line {
 }
 
 fn french_keys() -> KeyNames {
-    KeyNames { enter: "Entrée".into(), escape: "Échap".into(), space: "Espace".into() }
+    KeyNames { enter: "Entrée".into(), escape: "Échap".into(), space: "Espace".into(), shift: "Maj".into() }
 }
 
 fn hints() -> Vec<(Key, String)> {

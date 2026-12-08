@@ -54,7 +54,9 @@ fn badges(s: &State, item: Item) -> Vec<(String, Tone)> {
             }
             b
         }
-        Item::Export | Item::Import | Item::Restart | Item::Profile(_) | Item::SaveNow | Item::SaveLast => Vec::new(),
+        Item::Offset(axis) if super::super::position::fixed(axis) => vec![fixed(axis.var())],
+        Item::Offset(_) => vec![now()],
+        Item::Export | Item::Import | Item::Restart | Item::Profile(_) | Item::SaveNow | Item::SaveLast | Item::PlaceReset => Vec::new(),
     }
 }
 
@@ -102,9 +104,11 @@ fn menu_view(s: &State) -> MenuView {
                 }
                 let (control, value, dot) = match (item, control) {
                     (Some(Item::Profile(_)), _) if value == t("t2.profile.active") => (T2Control::Info, value.clone(), Some(Tone::Ok)),
-                    (Some(Item::Profile(_) | Item::SaveNow | Item::Export | Item::Import | Item::Restart), _) => {
+                    (Some(Item::Profile(_) | Item::SaveNow | Item::Export | Item::Import | Item::Restart | Item::PlaceReset), _) => {
                         (T2Control::Action, value.clone(), None)
                     }
+                    // Stepped by left and right: its arrows, unless the environment fixes it.
+                    (Some(Item::Offset(_)), _) => (T2Control::Choice { many: !*dim }, value.clone(), None),
                     (Some(Item::SaveLast), _) => (T2Control::Info, value.clone(), None),
                     (_, Control::Switch(on)) => (T2Control::Switch(*on), value.clone(), None),
                     (_, Control::Choice) => (T2Control::Choice { many: values.len() > 1 && !*dim }, value.clone(), None),
@@ -133,6 +137,14 @@ fn menu_view(s: &State) -> MenuView {
     };
     let hints = if choosing.is_some() {
         vec![(Key::Move, t("t2.hint.browse").to_owned()), (Key::Confirm, t("t2.hint.confirm").to_owned()), (Key::Back, t("t2.hint.cancel").to_owned())]
+    } else if matches!(item, Some(Item::Offset(_))) {
+        // A stepped row: Enter does nothing there; Shift or a trigger takes ten steps at a time.
+        vec![
+            (Key::Step, t("t2.hint.coarse").to_owned()),
+            (Key::Back, t("t2.hint.close").to_owned()),
+            (Key::Reset, t("t2.hint.default").to_owned()),
+            (Key::ResetAll, t("look.foot.reset_all").to_owned()),
+        ]
     } else {
         vec![
             (Key::Confirm, t("t2.hint.select").to_owned()),
@@ -162,6 +174,7 @@ fn menu_view(s: &State) -> MenuView {
             enter: t("t2.key.enter").to_owned(),
             escape: t("t2.key.escape").to_owned(),
             space: t("t2.key.space").to_owned(),
+            shift: t("t2.key.shift").to_owned(),
         },
         note,
         confirm: plum.ask_reset.then(|| Confirm {

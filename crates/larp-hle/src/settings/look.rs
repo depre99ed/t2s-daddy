@@ -29,6 +29,7 @@ use crate::modules::gameinput::mouse;
 
 use super::State;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
+use super::position::{self, Axis};
 
 /// Where the cursor is in the new look.
 #[derive(Default)]
@@ -76,6 +77,10 @@ pub(super) enum Item {
     SaveLast,
     /// One of the runner's options (`super::runner::OPTIONS`), for the next launch.
     Runner(usize),
+    /// The performance panel's offset from its anchor, across or down (`super::position`).
+    Offset(Axis),
+    /// The performance panel back at its default place.
+    PlaceReset,
 }
 
 struct Section {
@@ -114,10 +119,8 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.hud",
         &[
             ("look.section.indicators", &["+advisor"]),
-            (
-                "look.section.panels",
-                &["+panel_shown", "+perf_overlay", "+panel_corner", "+panel_scale", "+panel_opacity", "+panel_color"],
-            ),
+            ("look.section.panels", &["+panel_shown", "+perf_overlay", "+panel_opacity", "+panel_color"]),
+            ("look.section.panel_place", &["+panel_corner", "*panel_x", "*panel_y", "+panel_scale", "*panel_reset"]),
             ("look.section.panel_small", &["+panel_small_detail"]),
         ],
     ),
@@ -202,6 +205,15 @@ fn tabs(s: &State) -> Vec<Tab> {
                             }
                             if k == "*keyboard_driving" {
                                 return Some(Item::KeyboardDriving);
+                            }
+                            if k == "*panel_x" {
+                                return Some(Item::Offset(Axis::X));
+                            }
+                            if k == "*panel_y" {
+                                return Some(Item::Offset(Axis::Y));
+                            }
+                            if k == "*panel_reset" {
+                                return Some(Item::PlaceReset);
                             }
                             if let Some(key) = k.strip_prefix('+') {
                                 return super::extra::start(key).map(Item::Start);
@@ -345,6 +357,8 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
         Item::Restart | Item::Export | Item::Import | Item::Profile(_) | Item::SaveNow | Item::SaveLast => {}
+        // (Stepped, not chosen from a list.)
+        Item::Offset(_) | Item::PlaceReset => {}
     }
 }
 
@@ -500,10 +514,31 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             Some(&Item::Start(i)) if super::extra::fixed(i) => {
                 s.menu.note = Some(t("look.start.fixed").to_owned());
             }
+            Some(&Item::Offset(axis)) if position::fixed(axis) => {
+                s.menu.note = Some(t("look.start.fixed").to_owned());
+            }
+            Some(&Item::Offset(axis)) => {
+                if act & RESET != 0 {
+                    if position::kept(s, axis) != 0 {
+                        position::set(s, axis, 0);
+                    }
+                } else if act & (LEFT | RIGHT) != 0 {
+                    let by = if s.menu.coarse { position::LARGE_STEP } else { position::STEP };
+                    position::step(s, axis, if back { -by } else { by });
+                }
+            }
+            Some(Item::PlaceReset) => {
+                if act & CONFIRM != 0 {
+                    position::reset(s);
+                    s.menu.note = Some(t("look.place.reset.done").to_owned());
+                }
+            }
             Some(&Item::Start(i)) => {
                 let n = super::extra::STARTS[i].values.len();
                 let now = super::extra::current(s, i);
-                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                // (The default is not always the first: the panels' size has 100 % in the middle.)
+                let default = super::extra::default_of(&super::extra::STARTS[i]);
+                let to = if act & RESET != 0 { default } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 super::extra::set(s, i, to);
             }
             Some(Item::See) => {
@@ -773,6 +808,25 @@ fn view(s: &State) -> View {
                         pending: false,
                     }
                 }
+                Item::Offset(axis) => {
+                    let value = position::text(position::shown(s, axis));
+                    Line::Row {
+                        label: t(axis.label()).to_owned(),
+                        values: vec![value.clone()],
+                        value,
+                        control: Control::Choice,
+                        dim: position::fixed(axis),
+                        pending: false,
+                    }
+                }
+                Item::PlaceReset => Line::Row {
+                    label: t("look.place.reset.label").to_owned(),
+                    value: t("look.place.reset.value").to_owned(),
+                    values: vec![t("look.place.reset.value").to_owned()],
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false,
+                },
                 Item::See => Line::Row {
                     label: t("look.see.label").to_owned(),
                     value: format!("{} %", menu::see(s)),
@@ -927,6 +981,18 @@ fn view(s: &State) -> View {
                 notes,
             )
         }
+        Some(&Item::Offset(axis)) => {
+            // How far it goes on this output, once the panel was placed on it.
+            let mut notes: Vec<String> = position::reach_seen(axis)
+                .map(|(least, most)| larp_core::i18n::format("look.offset.range", &[&position::text(least), &position::text(most)]))
+                .into_iter()
+                .collect();
+            if position::fixed(axis) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&axis.var()]));
+            }
+            (t(axis.label()).to_owned(), t(axis.about()).to_owned(), Vec::new(), notes)
+        }
+        Some(Item::PlaceReset) => (t("look.place.reset.label").to_owned(), t("look.place.reset.about").to_owned(), Vec::new(), Vec::new()),
         Some(Item::See) => (
             t("look.see.label").to_owned(),
             t("look.see.about").to_owned(),
@@ -1128,6 +1194,31 @@ pub(super) fn show(s: &State) -> bool {
 /// The menu closes: T2's panel slides out, any other look's goes at once.
 pub(super) fn hide() {
     larp_gpu::overlay::t2::menu::hide_menu();
+}
+
+/// Whether the row `item` places or sizes the performance panel: while it is picked, the strip
+/// shows where it goes.
+fn places_panel(item: Item) -> bool {
+    match item {
+        Item::Offset(_) | Item::PlaceReset => true,
+        Item::Start(i) => matches!(super::extra::STARTS[i].key, "panel_corner" | "panel_scale"),
+        _ => false,
+    }
+}
+
+/// The strip's preview as the menu stands (`larp_gpu::overlay::perf::preview`): shown, and
+/// painted again, while one of the rows that place or size it is picked in the open menu (not the
+/// classic panel, which has none of them); taken away otherwise.
+pub(super) fn sync_preview(s: &State) {
+    let picked = || -> Option<Item> {
+        let tabs = tabs(s);
+        let tab = s.menu.look.tab.min(tabs.len().checked_sub(1)?);
+        let list = rows(&tabs[tab]);
+        let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().checked_sub(1)?);
+        list.get(at).copied()
+    };
+    let wanted = super::menu_open() && !menu::classic(s) && !s.opts.is_empty() && picked().is_some_and(places_panel);
+    larp_gpu::overlay::perf::preview(wanted);
 }
 
 /// The time since the last save the save assist saw, as the saves' row says it.
@@ -1926,6 +2017,66 @@ mod tests {
                 .iter()
                 .any(|(_, items)| items.contains(&"*keyboard_driving"))
         );
+    }
+
+    /// The rows that place and size the performance panel sit together in the HUD tab, and each
+    /// shows the strip while it is picked.
+    #[test]
+    fn the_panels_place_and_size_rows_sit_together_and_show_the_strip() {
+        let hud = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.hud").expect("the HUD tab");
+        let place = hud.1.iter().find(|(title, _)| *title == "look.section.panel_place").expect("its section");
+        assert_eq!(place.1, ["+panel_corner", "*panel_x", "*panel_y", "+panel_scale", "*panel_reset"]);
+        let start = |key: &str| Item::Start(super::super::extra::start(key).expect(key));
+        for item in [start("panel_corner"), Item::Offset(Axis::X), Item::Offset(Axis::Y), start("panel_scale"), Item::PlaceReset] {
+            assert!(places_panel(item), "{item:?}");
+        }
+        for item in [start("panel_shown"), start("panel_color"), Item::Style] {
+            assert!(!places_panel(item), "{item:?}");
+        }
+    }
+
+    /// Left and right step the offset's row a pixel, ten with Shift or a trigger held, no
+    /// further than the panels take; X (Space, a pad's X) puts it back at 0; each step is kept.
+    #[test]
+    fn the_offset_rows_step_by_one_or_ten_and_are_kept() {
+        if position::fixed(Axis::X) {
+            return; // LARP_PANEL_X set where the tests run: the row is fixed
+        }
+        let dir = std::env::temp_dir().join(format!("larp-look-offset-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let all = tabs(&s);
+        let tab = all.iter().position(|t| t.name == "look.tab.hud").expect("the HUD tab");
+        let row = rows(&all[tab]).iter().position(|&i| i == Item::Offset(Axis::X)).expect("the offset's row");
+        s.menu.look.tab = tab;
+        s.menu.look.row = vec![0; all.len()];
+        s.menu.look.row[tab] = row;
+        let mut seen = Vec::new();
+        act_on(&mut s, RIGHT);
+        seen.push(position::kept(&s, Axis::X));
+        s.menu.coarse = true;
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, RIGHT);
+        seen.push(position::kept(&s, Axis::X));
+        s.menu.coarse = false;
+        act_on(&mut s, LEFT);
+        seen.push(position::kept(&s, Axis::X));
+        let file = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
+        act_on(&mut s, RESET);
+        seen.push(position::kept(&s, Axis::X));
+        let after = std::fs::read_to_string(dir.join("menu_style.ini")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(seen, [1, 21, 20, 0]);
+        assert!(file.lines().any(|l| l == "panel_x = 20"), "{file:?}");
+        assert!(!after.contains("panel_x"), "{after:?}");
     }
 
     fn sample(ask_reset: bool) -> View {

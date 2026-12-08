@@ -40,6 +40,8 @@ pub enum Key {
     ResetAll,
     Tabs,
     Move,
+    /// Held with left or right, a stepped row's large step (Shift, or a trigger on a pad).
+    Step,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,11 +109,12 @@ pub struct KeyNames {
     pub enter: String,
     pub escape: String,
     pub space: String,
+    pub shift: String,
 }
 
 impl Default for KeyNames {
     fn default() -> Self {
-        KeyNames { enter: "Enter".into(), escape: "Esc".into(), space: "Space".into() }
+        KeyNames { enter: "Enter".into(), escape: "Esc".into(), space: "Space".into(), shift: "Shift".into() }
     }
 }
 
@@ -217,6 +220,12 @@ fn draw_key(c: &mut Canvas, x: f32, mid: f32, key: Key, device: Device, names: &
                 Device::PlayStation => ("L1", "R1"),
                 Device::Keyboard => ("Q", "E"),
             };
+            let a = round_key(c, x, l);
+            a + gap + round_key(c, x + a + gap, r)
+        }
+        (Key::Step, Device::Keyboard) => round_key(c, x, &names.shift),
+        (Key::Step, d) => {
+            let (l, r) = if d == Device::PlayStation { ("L2", "R2") } else { ("LT", "RT") };
             let a = round_key(c, x, l);
             a + gap + round_key(c, x + a + gap, r)
         }

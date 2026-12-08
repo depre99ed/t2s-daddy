@@ -107,6 +107,9 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_MENU_PAUSE` | `0`, `1` | `1` | The title is paused (constrained, as under a console's guide) while the `F10` menu is open, and runs again when it closes; `0` leaves it running. |
 | `LARP_REDUCED_MOTION` | `0`, `1` | Windows' *Animation effects* | `1`: the menu's panel appears and goes without sliding. |
 | `LARP_PANEL_LOOK` | `larp` | T2's Daddy's | `larp`: the `F9` strip keeps LarpCity's own drawing. |
+| `LARP_PANEL_CORNER` | `top-left`, `top-center`, `top-right`, `middle-left`, `center`, `middle-right`, `bottom-left`, `bottom-center`, `bottom-right` (`centre` and `_` also read; `right`: `top-right`) | `top-left` | Where the small and medium performance panels sit: a corner, the middle of an edge or the centre. `panel_corner` in `menu_style.ini` (the `F10` menu's *Panel position* row); set, it fixes the row. |
+| `LARP_PANEL_X`, `LARP_PANEL_Y` | whole pixels, `-4000` to `4000` (`+24`, `24px` also read) | `0` | The panels' offset from their anchor, to the right and down, in pixels of a 1080-row output (scaled to the output's rows); the panel is kept wholly on the output whatever the offset. `panel_x` / `panel_y` in `menu_style.ini`, stepped in the `F10` menu by left and right (1 px; 10 with Shift or a pad's trigger held); set, it fixes the row. |
+| `LARP_PANEL_SCALE` | `50` to `200` (percent; rounded to a tenth) | `100` | The size of the `F9` strip and its text (drawn at that size, not stretched). `panel_scale` in `menu_style.ini`. |
 
 ### Mods, AMD Workarounds, Performance & Diagnostics
 | Variable | Values | Default | Description |
