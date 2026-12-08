@@ -1,6 +1,7 @@
 //! Panels of text the layer draws over the frame it presents: the settings
 //! menu (`larp_hle::settings`) in the middle, the performance panel
-//! ([`perf`]) in the top left corner, the pipelines' progress
+//! ([`perf`]) where [`panels`] places it (the top left corner by default),
+//! the pipelines' progress
 //! (`crate::pipeline`) in the middle of the top, and the save assist's
 //! notices (`larp_hle::save_assist`) a little below it, each shown and
 //! hidden on its own.
@@ -146,9 +147,10 @@ impl Panel {
 }
 
 /// A place a panel is drawn at, each with a panel of its own: the middle
-/// of the output (the menu's, [`show`]), its top left corner
-/// ([`show_in_corner`]), the middle of its top ([`show_at_top`]) and,
-/// below that, the notice ([`show_notice`]).
+/// of the output (the menu's, [`show`]), the performance panel's place
+/// ([`show_in_corner`]: a corner, the middle of an edge or the centre, and
+/// an offset from there, [`panels::place`]), the middle of its top
+/// ([`show_at_top`]) and, below that, the notice ([`show_notice`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Middle = 0,
@@ -1252,7 +1254,7 @@ mod copy {
         }
         let inset = (16 * height).div_ceil(1080);
         let at = match place {
-            Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
+            Place::Corner => super::panels::place((f.Width, f.Height), (width, height), super::panels::margin(height)),
             Place::Middle => match side_x(width, f.Width, true) {
                 Side::Not => ((width - f.Width) / 2, (height - f.Height) / 2),
                 Side::At(x) => (x, (height - f.Height) / 2),
