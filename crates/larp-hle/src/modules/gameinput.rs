@@ -571,11 +571,10 @@ fn radio_probe(pads: &[Option<PadState>; PADS], keys: &[KeyState]) {
     crate::radio::observe(buttons, triggers, &vks, sticks);
 }
 
-/// `LARP_SPOTIFY=1`: the previous / next station buttons, held back from the title while they
-/// may become a long press (a track skip on the Spotify station), given back as a short tap when
-/// let go in time (`crate::radio`). Without the setting the pads pass as they are; the F10 menu
-/// owns the buttons while it is open.
-fn radio_station_keys(mut pads: [Option<PadState>; PADS]) -> [Option<PadState>; PADS] {
+/// `LARP_SPOTIFY=1`: the d-pad's left is watched for two short presses (the next track); the pads
+/// pass as they are (a short press is never held back or swallowed), and the F10 menu owns the
+/// buttons while it is open.
+fn radio_station_keys(pads: [Option<PadState>; PADS]) -> [Option<PadState>; PADS] {
     if !crate::radio::spotify_on() {
         return pads;
     }
@@ -584,18 +583,22 @@ fn radio_station_keys(mut pads: [Option<PadState>; PADS]) -> [Option<PadState>; 
         return pads;
     }
     let held = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
-    let (hide, inject) = crate::radio::filter(held);
-    if hide != 0 {
-        for pad in pads.iter_mut().flatten() {
-            pad.buttons &= !hide;
-        }
-    }
-    if inject != 0
-        && let Some(pad) = pads.iter_mut().flatten().next()
-    {
-        pad.buttons |= inject;
-    }
+    crate::radio::filter(held);
     pads
+}
+
+/// `LARP_SPOTIFY=1`: the keys that save the Spotify station and skip a track (`crate::radio`):
+/// the title is not given them.
+fn radio_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    if !crate::radio::spotify_on() || crate::settings::is_open() {
+        return keys;
+    }
+    let down: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    let hide = crate::radio::keys(&down);
+    if !hide.is_empty() {
+        keys.retain(|k| !hide.contains(&k.virtual_key));
+    }
+    keys
 }
 
 #[cfg(test)]
@@ -1077,6 +1080,7 @@ impl Hub {
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
         let keys = perf_key(keys);
+        let keys = radio_keys(keys);
         radio_probe(&pads, &keys);
         crate::radio::tick();
         let (pads, keys) = save_keys(pads, keys);

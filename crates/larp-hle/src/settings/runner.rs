@@ -289,8 +289,8 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         experimental: true,
         name: ("Station Spotify", "Spotify station"),
         about: (
-            "Une station de la radio du jeu joue Spotify (l'appli de bureau, installée et connectée ; son volume suit la radio : fondu à l'entrée et à la sortie). Sa musique est coupée, Spotify joue en voiture et se met en pause en sortant. Pour choisir la station : en voiture, sur la station, maintiens LB + RB + R3 une seconde. Titre suivant / précédent : liste des stations ouverte (croix gauche tenue), appui long (0,5 s) sur LB / RB ; liste fermée, double appui sur la croix gauche.",
-            "One of the game's radio stations plays Spotify (the desktop app, installed and signed in; its volume follows the radio: fades in and out). The station's own music is cut, Spotify plays in a vehicle and pauses when you leave. To choose the station: in a vehicle, on that station, hold LB + RB + R3 for a second. Next / previous track: with the station list open (d-pad left held), long press (0.5 s) on LB / RB; with it closed, double press on d-pad left.",
+            "Une station de la radio du jeu joue Spotify (l'appli de bureau, installée et connectée ; son volume suit la radio : fondu à l'entrée et à la sortie). Sa musique est coupée, Spotify joue en voiture et se met en pause en sortant. Pour choisir la station : écoute-la, puis appuie sur F3 (elle est retenue). Titre suivant / précédent : F2 / F1, ou deux appuis courts sur la croix gauche.",
+            "One of the game's radio stations plays Spotify (the desktop app, installed and signed in; its volume follows the radio: fades in and out). The station's own music is cut, Spotify plays in a vehicle and pauses when you leave. To choose the station: listen to it, then press F3 (it is kept). Next / previous track: F2 / F1, or two short presses of d-pad left.",
         ),
         values: NO_YES,
     },
@@ -344,8 +344,8 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         experimental: true,
         name: ("Spotify : station remplacée", "Spotify: replaced station"),
         about: (
-            "Les groupes du mélangeur du jeu de la station qui devient Spotify. Se règle en jeu (LB + RB + R3 tenus une seconde, en voiture, sur la station) ; ici, la valeur n'est qu'affichée.",
-            "The game's mixer groups of the station that becomes Spotify. Set in play (hold LB + RB + R3 for a second, in a vehicle, on the station); here the value is only shown.",
+            "Les groupes du mélangeur du jeu de la station qui devient Spotify. Se règle en jeu (touche F3 pendant ou juste après l'écoute de la station) ; ici, la valeur n'est qu'affichée.",
+            "The game's mixer groups of the station that becomes Spotify. Set in play (press F3 while, or just after, listening to the station); here the value is only shown.",
         ),
         values: &[("", "Pas encore choisie", "Not chosen yet")],
     },

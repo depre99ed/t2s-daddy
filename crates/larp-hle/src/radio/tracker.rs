@@ -40,7 +40,10 @@ const RESUME_WAIT: Duration = Duration::from_millis(3000);
 /// Another group is another station once it has sounded for this long.
 const FOREIGN_AFTER: Duration = Duration::from_millis(1200);
 /// A group is part of a station to learn once it has sounded this long.
-const LEARN_AFTER: Duration = Duration::from_millis(1500);
+const LEARN_AFTER: Duration = Duration::from_millis(1000);
+/// The station that played this recently is the one learned, though it is silent now (the pad's
+/// bumpers, the list: the radio stops at once, and the key comes after).
+const RECENT: Duration = Duration::from_millis(3000);
 /// Groups that started within this of the oldest one belong to the same station (a station can
 /// sound in three groups at once).
 const LEARN_TOGETHER: Duration = Duration::from_millis(400);
@@ -119,11 +122,13 @@ pub(crate) struct Tracker {
     heard_since: [Option<Instant>; GROUPS],
     chain_last_heard: Option<Instant>,
     list_closed_at: Option<Instant>,
+    /// The last station-like groups that had sounded steadily, and when they last did.
+    recent: Option<(u64, Instant)>,
 }
 
 impl Default for Tracker {
     fn default() -> Self {
-        Tracker { learned: 0, chain: 0, state: State::Off, heard_since: [None; GROUPS], chain_last_heard: None, list_closed_at: None }
+        Tracker { learned: 0, chain: 0, state: State::Off, heard_since: [None; GROUPS], chain_last_heard: None, list_closed_at: None, recent: None }
     }
 }
 
@@ -188,10 +193,14 @@ impl Tracker {
             .fold(0, |m, i| m | bit(i))
     }
 
-    /// Makes the station the player is on the Spotify station (the groups [`Self::heard_station`]
-    /// finds). The set learned, or `None` when nothing qualifies.
+    /// Makes the station the player listened to just before the call the Spotify station: the
+    /// groups sounding steadily now ([`Self::heard_station`]), else those that did in the last
+    /// [`RECENT`] seconds. The set learned, or `None` when there is none.
     pub(crate) fn learn(&mut self, now: Instant) -> Option<u64> {
-        let mask = self.heard_station(now);
+        let mut mask = self.heard_station(now);
+        if mask == 0 {
+            mask = self.recent.filter(|(_, t)| now.saturating_duration_since(*t) <= RECENT).map_or(0, |(m, _)| m);
+        }
         if mask == 0 {
             return None;
         }
@@ -214,6 +223,10 @@ impl Tracker {
             }
         }
         let live = live & CANDIDATES;
+        let heard = self.heard_station(now);
+        if heard != 0 {
+            self.recent = Some((heard, now));
+        }
         let chain_live = self.chain & live;
         let mut event = None;
         if self.learned == 0 {
@@ -590,6 +603,24 @@ mod tests {
     }
 
     #[test]
+    fn the_station_heard_just_before_is_learned_though_it_has_stopped() {
+        // The log: LB held in a vehicle, the music stops at once, the key comes a second later.
+        let mut s = Sim::new(0);
+        s.run(5.0, &[1, 12, 16, 63]);
+        s.run(1.0, &[1, 12, 63]);
+        assert_eq!(s.t.learn(s.now()), Some(bit(16)));
+        assert_eq!(s.t.chain(), bit(16));
+        // It starts as soon as the station is back.
+        let (d, e) = s.run(0.5, &[16]);
+        assert!(d.spotify && e == vec![Event::Entered]);
+        // Too long ago: nothing.
+        let mut s = Sim::new(0);
+        s.run(5.0, &[16]);
+        s.run(4.0, &[]);
+        assert_eq!(s.t.learn(s.now()), None);
+    }
+
+    #[test]
     fn nothing_is_learned_from_a_silent_or_a_brand_new_radio() {
         let mut s = Sim::new(0);
         s.run(3.0, &[1, 12, 63]);
@@ -629,7 +660,14 @@ mod tests {
     #[ignore = "needs a probe log"]
     fn replay_a_probe_log() {
         let path = std::env::var("LARP_REPLAY_LOG").expect("LARP_REPLAY_LOG");
-        let learned = parse_mask(&std::env::var("LARP_REPLAY_STATION").expect("LARP_REPLAY_STATION")).expect("groups");
+        // Either the groups to follow from the start, or `learn:HH:MM:SS.mmm`: the learning key
+        // pressed at that time (`LARP_REPLAY_STATION`).
+        let spec = std::env::var("LARP_REPLAY_STATION").expect("LARP_REPLAY_STATION");
+        let learn_at: Option<u64> = spec.strip_prefix("learn:").map(|t| {
+            let p: Vec<u64> = t.split([':', '.']).map(|x| x.parse().unwrap()).collect();
+            ((p[0] * 60 + p[1]) * 60 + p[2]) * 1000 + p[3]
+        });
+        let learned = if learn_at.is_some() { 0 } else { parse_mask(&spec).expect("groups") };
         let raw = std::fs::read_to_string(path).unwrap();
         // (time of day in ms, message) of the `radio probe:` lines.
         let mut lines: Vec<(u64, String)> = Vec::new();
@@ -719,6 +757,9 @@ mod tests {
                 }
             }
             let now = t0 + Duration::from_millis(t - start);
+            if learn_at.is_some_and(|l| t >= l) && tracker.learned() == 0 {
+                println!("learning key at {t}: {:?}", tracker.learn(now).map(mask_text));
+            }
             let list_hold = inputs.step(now, held, WATCHED, LEFT);
             let ctx = Context { vehicle, list_hold, input_age: last_input.map(|l| Duration::from_millis(t - l)) };
             let d = tracker.step(now, &w, ctx);

@@ -9,16 +9,16 @@
 //!   it, a duck, the volume asked for (`LARP_SPOTIFY_VOLUME`), and the volume put back as it was
 //!   when the game ends or dies.
 //! - Which station the player is on is read from the game's mixer (`tracker.rs`): the radio's
-//!   music sounds in a mixer group of its own. The station that becomes Spotify is learned: in a
-//!   vehicle, on that station, the chord LB + RB + R3 held a second makes the groups sounding
-//!   then the Spotify station (written to `launcher.ini` as `LARP_SPOTIFY_STATION`). The game's
-//!   own music is faded out in those groups while Spotify plays (the hook in `haptics.rs`).
-//! - Holding the previous / next station button [`LONG_PRESS`] skips to the previous / next track
-//!   while the station list is open on the Spotify station (the d-pad's left held); a double
-//!   short press on the d-pad's left skips to the next track with the list closed. A short press
-//!   is never swallowed: the bumpers are held back from the title while they may become a long
-//!   press, and given back as a short tap when let go in time ([`HoldTap`]); the d-pad is
-//!   only watched.
+//!   music sounds in mixer groups of its own. The station that becomes Spotify is learned: the
+//!   keyboard key `LARP_SPOTIFY_LEARN_KEY` (F3) makes the station that played in the last
+//!   seconds the Spotify station (written to `launcher.ini` as `LARP_SPOTIFY_STATION`). (The
+//!   pad cannot do it: LB and RB change station at once in a vehicle, and the radio goes quiet
+//!   while they are held.) The game's own music is faded out in those groups while Spotify plays
+//!   (the hook in `haptics.rs`).
+//! - Track skips: the keys `LARP_SPOTIFY_NEXT_KEY` (F2) and `LARP_SPOTIFY_PREV_KEY` (F1), and
+//!   on the pad two short presses of the d-pad's left on the Spotify station (the title still
+//!   gets both: the logs show that short presses of the d-pad's left do not change station).
+//!   No pad button is held back or changed: LB and RB are the title's.
 //! - `LARP_RADIO_PROBE=1` writes to the log (info, prefix `radio probe:`): the seat, every pad
 //!   button, stick direction and key press with its duration, every second the mixer groups that
 //!   carry sound, when a station-like group starts and stops, the station the tracker follows,
@@ -35,19 +35,15 @@ use std::time::{Duration, Instant};
 
 use fader::DuckGuess;
 use spotify::{Command, Source};
+
+use crate::modules::gameinput::mouse::parse_vk;
 use tracker::{Context, Decision, Event, GROUPS, Inputs, Left, Tracker, Window};
 
-/// How long a station button is held before it skips a track instead of changing station.
-pub(crate) const LONG_PRESS: Duration = Duration::from_millis(500);
-/// How long a short press, held back meanwhile, is given back to the title (a few of its frames).
-const TAP_REPLAY: Duration = Duration::from_millis(70);
 /// How long the vehicle state must stay the same before it is believed (the seat flickers when
 /// getting in and out).
 const SETTLE: Duration = Duration::from_millis(250);
 /// The tracker's pace.
 const TICK: Duration = Duration::from_millis(50);
-/// The chord that makes the station the player is on the Spotify station: held this long.
-const LEARN_HOLD: Duration = Duration::from_millis(1000);
 /// How long the learning's notice shows.
 const NOTICE: Duration = Duration::from_millis(3500);
 /// A tap of the d-pad's left is at most this long, and the second comes at most this long after.
@@ -76,11 +72,9 @@ const LEFT: u32 = 0x100;
 const RIGHT: u32 = 0x200;
 const LB: u32 = 0x400;
 const RB: u32 = 0x800;
-const R3: u32 = 0x2000;
-/// Both bumpers and the right stick's click: the chord that learns the station.
-const LEARN_CHORD: u32 = LB | RB | R3;
 
 /// A button named in a setting: `LB`, `rb`, `dpad_left`, `L1`...; `None` for anything else.
+#[cfg(test)]
 pub(crate) fn button_bit(name: &str) -> Option<u32> {
     let name = name.trim().to_ascii_uppercase();
     let name = match name.as_str() {
@@ -95,12 +89,6 @@ pub(crate) fn button_bit(name: &str) -> Option<u32> {
         other => other,
     };
     BUTTONS.iter().find(|(n, _)| *n == name).map(|(_, bit)| *bit)
-}
-
-/// The names of the buttons in `mask`, as the probe prints them (`LB+A`).
-fn button_names(mask: u32) -> String {
-    let names: Vec<&str> = BUTTONS.iter().filter(|(_, bit)| mask & bit != 0).map(|(n, _)| *n).collect();
-    names.join("+")
 }
 
 /// The settings, as the environment gives them (the launcher writes them to `launcher.ini`).
@@ -121,10 +109,17 @@ pub(crate) struct Config {
     pub duck: bool,
     /// `LARP_RADIO_PROBE=1`.
     pub probe: bool,
-    /// `LARP_RADIO_PREV_BUTTON` (default LB) and `LARP_RADIO_NEXT_BUTTON` (default RB): the
-    /// previous / next station buttons, as bits.
-    pub prev: u32,
-    pub next: u32,
+    /// `LARP_SPOTIFY_LEARN_KEY` (F3), `LARP_SPOTIFY_NEXT_KEY` (F2), `LARP_SPOTIFY_PREV_KEY` (F1):
+    /// virtual keys; `None` for `none`.
+    pub learn_key: Option<u8>,
+    pub next_key: Option<u8>,
+    pub prev_key: Option<u8>,
+}
+
+/// F5 to F12 are the runner's own (the capture, the recorder, the performance panel, the menu,
+/// the save).
+fn key_taken(vk: u8) -> bool {
+    (0x74..=0x7b).contains(&vk)
 }
 
 fn flag(raw: Option<&str>) -> bool {
@@ -161,13 +156,19 @@ impl Config {
                 }
             },
         };
-        let button = |key: &str, default: u32| match get(key) {
-            None => default,
-            Some(v) if v.trim().is_empty() => default,
-            Some(v) => button_bit(&v).unwrap_or_else(|| {
-                tracing::warn!(key, value = %v.trim(), "spotify radio: not a button name, the default stays");
-                default
-            }),
+        let key = |name: &str, default: &str| -> Option<u8> {
+            let raw = get(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+            match raw.as_deref() {
+                None => parse_vk(default),
+                Some(v) if v.eq_ignore_ascii_case("none") => None,
+                Some(v) => match parse_vk(v) {
+                    Some(vk) if !key_taken(vk) => Some(vk),
+                    _ => {
+                        tracing::warn!(name, value = v, default, "spotify radio: not a key that is free (F5 to F12 are the runner's), the default stays");
+                        parse_vk(default)
+                    }
+                },
+            }
         };
         Config {
             enabled: flag(get("LARP_SPOTIFY").as_deref()),
@@ -177,8 +178,9 @@ impl Config {
             volume,
             duck: flag(get("LARP_SPOTIFY_DUCK").as_deref()),
             probe: flag(get("LARP_RADIO_PROBE").as_deref()),
-            prev: button("LARP_RADIO_PREV_BUTTON", LB),
-            next: button("LARP_RADIO_NEXT_BUTTON", RB),
+            learn_key: key("LARP_SPOTIFY_LEARN_KEY", "F3"),
+            next_key: key("LARP_SPOTIFY_NEXT_KEY", "F2"),
+            prev_key: key("LARP_SPOTIFY_PREV_KEY", "F1"),
         }
     }
 }
@@ -281,109 +283,11 @@ fn take_window() -> Window {
 // ---------------------------------------------------------------------------------------------
 // The long press, the double tap and the learning chord.
 
-/// What a button's [`HoldTap`] does in one poll.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Press {
-    /// The title is not given the button this poll.
-    pub hide: bool,
-    /// The title is given the button although it is up (a short press, given back).
-    pub inject: bool,
-    /// The press became long: once per press.
-    pub fire: bool,
-}
-
-/// One station button: held back while it may become a long press, then either a long press
-/// (the title never sees it) or, when let go early, a short tap given back to the title.
-#[derive(Debug, Default)]
-pub(crate) struct HoldTap {
-    since: Option<Instant>,
-    fired: bool,
-    replay_until: Option<Instant>,
-}
-
-impl HoldTap {
-    /// One poll: `down`, the button is held; `enabled`, the context lets a long press count
-    /// (when it does not, the button goes to the title as it is, at once).
-    pub(crate) fn step(&mut self, now: Instant, down: bool, enabled: bool) -> Press {
-        if !enabled {
-            *self = HoldTap::default();
-            return Press::default();
-        }
-        if down {
-            self.replay_until = None;
-            let since = *self.since.get_or_insert(now);
-            if !self.fired && now.saturating_duration_since(since) >= LONG_PRESS {
-                self.fired = true;
-                return Press { hide: true, inject: false, fire: true };
-            }
-            return Press { hide: true, ..Press::default() };
-        }
-        if self.since.take().is_some() && !std::mem::take(&mut self.fired) {
-            self.replay_until = Some(now + TAP_REPLAY);
-        }
-        match self.replay_until {
-            Some(until) if now < until => Press { inject: true, ..Press::default() },
-            _ => {
-                self.replay_until = None;
-                Press::default()
-            }
-        }
-    }
-
-    /// Whether the button is being held back or given back (the context has to be read).
-    pub(crate) fn busy(&self) -> bool {
-        self.since.is_some() || self.replay_until.is_some()
-    }
-}
-
-/// Which way a long press skips.
+/// Which way a track skip goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Skip {
     Previous,
     Next,
-}
-
-/// The two station buttons' trackers, and what they ask of the poll.
-#[derive(Debug, Default)]
-pub(crate) struct Buttons {
-    prev: HoldTap,
-    next: HoldTap,
-}
-
-/// What the poll does with the pads after [`Buttons::step`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Filter {
-    pub hide: u32,
-    pub inject: u32,
-    pub skip: Option<Skip>,
-}
-
-impl Buttons {
-    /// One poll with `held`, the buttons down on the pads, and `in_context`, a way to ask whether
-    /// a long press counts now (only called when a station button is involved).
-    pub(crate) fn step(&mut self, now: Instant, held: u32, prev: u32, next: u32, in_context: impl FnOnce() -> bool) -> Filter {
-        let involved = held & (prev | next) != 0 || self.prev.busy() || self.next.busy();
-        if prev == next || !involved {
-            *self = Buttons::default();
-            return Filter::default();
-        }
-        // Both together (a chord's bumpers, say) is not a station change.
-        let both = held & prev != 0 && held & next != 0;
-        let enabled = !both && in_context();
-        let p = self.prev.step(now, held & prev != 0, enabled);
-        let n = self.next.step(now, held & next != 0, enabled);
-        Filter {
-            hide: if p.hide { prev } else { 0 } | if n.hide { next } else { 0 },
-            inject: if p.inject { prev } else { 0 } | if n.inject { next } else { 0 },
-            skip: if p.fire {
-                Some(Skip::Previous)
-            } else if n.fire {
-                Some(Skip::Next)
-            } else {
-                None
-            },
-        }
-    }
 }
 
 /// Two short presses of one button in a row: only watched, the title still gets both.
@@ -429,28 +333,6 @@ impl DoubleTap {
             }
             (Some(_), true) => false,
         }
-    }
-}
-
-/// A chord held for a time: fires once per hold.
-#[derive(Debug, Default)]
-pub(crate) struct Hold {
-    since: Option<Instant>,
-    fired: bool,
-}
-
-impl Hold {
-    pub(crate) fn step(&mut self, now: Instant, whole: bool, after: Duration) -> bool {
-        if !whole {
-            *self = Hold::default();
-            return false;
-        }
-        let since = *self.since.get_or_insert(now);
-        if !self.fired && now.saturating_duration_since(since) >= after {
-            self.fired = true;
-            return true;
-        }
-        false
     }
 }
 
@@ -503,9 +385,8 @@ struct Core {
     last_tick: Option<Instant>,
     /// Spotify plays (the last order sent).
     playing: bool,
-    buttons: Buttons,
     tap: DoubleTap,
-    learn: Hold,
+    keys_down: [bool; 3],
     notice: Option<(u64, Instant)>,
     /// What the probe knows between ticks.
     watch: Watch,
@@ -534,9 +415,8 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> R {
         list_hold: false,
         last_tick: None,
         playing: false,
-        buttons: Buttons::default(),
         tap: DoubleTap::default(),
-        learn: Hold::default(),
+        keys_down: [false; 3],
         notice: None,
         watch: Watch { sounding: 0, since: [None; GROUPS], second: vec![(0.0, 0); GROUPS], second_since: None, last_line: String::new() },
     });
@@ -548,56 +428,74 @@ fn in_vehicle() -> bool {
     crate::vehicle::seat() != crate::vehicle::Seat::None && !crate::vehicle::is_cinematic_camera_active() && !crate::settings::is_open()
 }
 
-/// The poll's share while the F10 menu is open: the buttons are the menu's, nothing is held back
-/// or given back afterwards.
+/// The poll's share while the F10 menu is open: the buttons are the menu's.
 pub(crate) fn idle() {
     with_core(|c| {
-        c.buttons = Buttons::default();
         c.tap = DoubleTap::default();
-        c.learn = Hold::default();
+        c.keys_down = [false; 3];
     });
 }
 
-/// The poll's share (called with the buttons down on all pads, once per poll): which buttons the
-/// title is not given, which it is given though up, and a track skip, already sent to Spotify.
-pub(crate) fn filter(held: u32) -> (u32, u32) {
+/// The poll's share (called with the buttons down on all pads, once per poll): two short presses
+/// of the d-pad's left on the Spotify station skip to the next track (sent to Spotify). The pads
+/// are not changed.
+pub(crate) fn filter(held: u32) {
     if !spotify_on() {
-        return (0, 0);
+        return;
     }
-    let c = config();
     let now = Instant::now();
     let vehicle = in_vehicle();
-    let (mut hide, inject, skip, learn) = with_core(|core| {
-        let selected = core.tracker.selected() && vehicle && core.tracker.learned() != 0;
-        let list_open = held & LEFT != 0;
-        let f = core.buttons.step(now, held, c.prev, c.next, || selected && list_open);
-        let mut skip = f.skip;
-        // The list closed, on the station that plays: two short presses of the d-pad's left.
-        if core.tap.step(now, held & LEFT != 0, core.tracker.playing() && vehicle) && skip.is_none() {
-            skip = Some(Skip::Next);
-        }
-        let learn = core.learn.step(now, held & LEARN_CHORD == LEARN_CHORD && vehicle, LEARN_HOLD);
-        (f.hide, f.inject, skip, learn)
-    });
-    // The right stick's click is the chord's third button: the title does not get it while both
-    // bumpers are down.
-    if held & (LB | RB) == (LB | RB) {
-        hide |= R3;
+    let fire = with_core(|core| core.tap.step(now, held & LEFT != 0, core.tracker.playing() && vehicle));
+    if fire {
+        skip(Skip::Next);
     }
-    if let Some(skip) = skip {
-        tracing::info!(?skip, "spotify radio: track skip");
-        spotify::send(match skip {
-            Skip::Previous => Command::Previous,
-            Skip::Next => Command::Next,
-        });
-    }
-    if learn {
-        learn_station(now);
-    }
-    (hide, inject)
 }
 
-/// The chord was held: the station the player is on becomes the Spotify station.
+fn skip(which: Skip) {
+    tracing::info!(?which, "spotify radio: track skip");
+    spotify::send(match which {
+        Skip::Previous => Command::Previous,
+        Skip::Next => Command::Next,
+    });
+}
+
+/// The poll's keys (every key down, virtual keys): the learning key makes the station that played
+/// in the last seconds the Spotify station, the next / previous keys skip a track on the Spotify
+/// station. Returns the keys the title is not given.
+pub(crate) fn keys(down: &[u8]) -> Vec<u8> {
+    let c = config();
+    let wanted = [c.learn_key, c.next_key, c.prev_key];
+    let now = Instant::now();
+    let vehicle = in_vehicle();
+    let mut hide = Vec::new();
+    let edges = with_core(|core| {
+        let mut pressed = [false; 3];
+        let mut edges = [false; 3];
+        for (i, key) in wanted.iter().enumerate() {
+            let Some(vk) = key else { continue };
+            pressed[i] = down.contains(vk);
+            edges[i] = pressed[i] && !core.keys_down[i];
+            if pressed[i] {
+                hide.push(*vk);
+            }
+        }
+        core.keys_down = pressed;
+        let on_station = core.tracker.selected() && vehicle;
+        [edges[0], edges[1] && on_station, edges[2] && on_station]
+    });
+    if edges[0] {
+        learn_station(now);
+    }
+    if edges[1] {
+        skip(Skip::Next);
+    }
+    if edges[2] {
+        skip(Skip::Previous);
+    }
+    hide
+}
+
+/// The learning key was pressed: the station that played in the last seconds becomes the Spotify station.
 fn learn_station(now: Instant) {
     let french = larp_core::i18n::language() == "fr";
     let learned = with_core(|c| c.tracker.learn(now));
@@ -612,8 +510,8 @@ fn learn_station(now: Instant) {
             if french { "Station Spotify enregistrée" } else { "Spotify station saved" }
         }
         None => {
-            tracing::info!("spotify radio: no station to learn (the radio must play for a moment, in a vehicle)");
-            if french { "Aucune station à enregistrer : écoute-la une seconde" } else { "No station to save: listen to it for a second" }
+            tracing::info!("spotify radio: no station to learn (no radio group sounded steadily in the last 3 seconds)");
+            if french { "Aucune station à enregistrer : la radio doit jouer depuis une seconde" } else { "No station to save: the radio must have played for a second" }
         }
     };
     let tone = if learned.is_some() { larp_gpu::overlay::t2::menu::Tone::Ok } else { larp_gpu::overlay::t2::menu::Tone::Wait };
@@ -838,7 +736,7 @@ pub(crate) fn tick() {
             core.notice = None;
         }
         core.vehicle.step(now, vehicle);
-        let watched = LEFT | RIGHT | c.prev | c.next;
+        let watched = LEFT | RIGHT | LB | RB;
         let list_hold = core.inputs.step(now, core.held, watched, LEFT);
         core.list_hold = list_hold;
         let ctx = Context { vehicle: core.vehicle.state(), list_hold, input_age: core.inputs.age(now) };
@@ -901,10 +799,11 @@ pub fn install() {
             stations = %tracker::mask_text(c.stations),
             volume = c.volume,
             duck = c.duck,
-            prev = %button_names(c.prev),
-            next = %button_names(c.next),
-            "spotify radio: on{}",
-            if c.stations == 0 { " (no station chosen yet: in a vehicle, on the station, hold LB + RB + R3 for a second)" } else { "" }
+            learn_key = ?c.learn_key.map(crate::modules::gameinput::mouse::vk_name),
+            next_key = ?c.next_key.map(crate::modules::gameinput::mouse::vk_name),
+            prev_key = ?c.prev_key.map(crate::modules::gameinput::mouse::vk_name),
+            "spotify radio: on. Listen to the station you want, then press the learning key (F3 by default) to save it as the Spotify station; next / previous track: F2 / F1, or two short presses of d-pad left{}",
+            if c.stations == 0 { " (no station chosen yet)" } else { "" }
         );
     }
     if c.probe {
@@ -947,7 +846,7 @@ mod tests {
         assert_eq!(c.source, Source::Liked);
         assert_eq!(c.stations, 0);
         assert_eq!(c.volume, 0.8);
-        assert_eq!((c.prev, c.next), (LB, RB));
+        assert_eq!((c.learn_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "F3, F2, F1");
     }
 
     #[test]
@@ -957,17 +856,17 @@ mod tests {
             ("LARP_SPOTIFY_SOURCE", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
             ("LARP_SPOTIFY_SHUFFLE", "1"),
             ("LARP_SPOTIFY_STATION", " 16, 17,18 "),
+            ("LARP_SPOTIFY_LEARN_KEY", "f4"),
+            ("LARP_SPOTIFY_NEXT_KEY", "none"),
             ("LARP_SPOTIFY_VOLUME", "65"),
             ("LARP_SPOTIFY_DUCK", "1"),
             ("LARP_RADIO_PROBE", "1"),
-            ("LARP_RADIO_PREV_BUTTON", "dpad_left"),
-            ("LARP_RADIO_NEXT_BUTTON", "R1"),
         ]));
         assert!(c.enabled && c.shuffle && c.probe && c.duck);
         assert_eq!(c.source, Source::Context("playlist:37i9dQZF1DXcBWIGoYBM5M".into()));
         assert_eq!(tracker::mask_text(c.stations), "16,17,18");
         assert_eq!(c.volume, 0.65);
-        assert_eq!((c.prev, c.next), (0x100, RB));
+        assert_eq!((c.learn_key, c.next_key, c.prev_key), (Some(0x73), None, Some(0x70)));
     }
 
     #[test]
@@ -977,14 +876,15 @@ mod tests {
             ("LARP_SPOTIFY_SOURCE", "javascript:alert(1)"),
             ("LARP_SPOTIFY_STATION", "x"),
             ("LARP_SPOTIFY_VOLUME", "loud"),
-            ("LARP_RADIO_PREV_BUTTON", "banana"),
-            ("LARP_RADIO_NEXT_BUTTON", ""),
+            ("LARP_SPOTIFY_LEARN_KEY", "F10"),
+            ("LARP_SPOTIFY_NEXT_KEY", ""),
+            ("LARP_SPOTIFY_PREV_KEY", "banana"),
         ]));
         assert!(!c.enabled);
         assert_eq!(c.source, Source::Liked);
         assert_eq!(c.stations, 0);
         assert_eq!(c.volume, 0.8);
-        assert_eq!((c.prev, c.next), (LB, RB));
+        assert_eq!((c.learn_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "the runner's F10 and a non-key fall back");
         // Past the ends, the volume stops at them; a group that is not a station's is refused.
         let c = Config::read(env(&[("LARP_SPOTIFY_VOLUME", "250"), ("LARP_SPOTIFY_STATION", "63")]));
         assert_eq!((c.volume, c.stations), (1.0, 0));
@@ -996,84 +896,12 @@ mod tests {
         assert_eq!(button_bit("lb"), Some(LB));
         assert_eq!(button_bit(" Right "), Some(0x200));
         assert_eq!(button_bit("nope"), None);
-        assert_eq!(button_names(LB | 0x4), "A+LB");
-        assert_eq!(LEARN_CHORD, LB | RB | button_bit("rs").unwrap());
+        assert_eq!(button_bit("dpad_left"), Some(LEFT));
+        assert_eq!(RB, button_bit("R1").unwrap());
     }
 
     fn at(t0: Instant, ms: u64) -> Instant {
         t0 + Duration::from_millis(ms)
-    }
-
-    #[test]
-    fn a_short_press_is_held_back_then_given_back_whole() {
-        let t0 = Instant::now();
-        let mut b = HoldTap::default();
-        assert_eq!(b.step(at(t0, 0), true, true), Press { hide: true, ..Press::default() });
-        assert_eq!(b.step(at(t0, 200), true, true), Press { hide: true, ..Press::default() });
-        // Let go at 250 ms: the title gets a tap, for a few frames, never a skip.
-        assert_eq!(b.step(at(t0, 250), false, true), Press { inject: true, ..Press::default() });
-        assert_eq!(b.step(at(t0, 300), false, true), Press { inject: true, ..Press::default() });
-        assert_eq!(b.step(at(t0, 330), false, true), Press::default());
-        assert!(!b.busy());
-    }
-
-    #[test]
-    fn a_long_press_fires_once_and_is_never_given_to_the_title() {
-        let t0 = Instant::now();
-        let mut b = HoldTap::default();
-        assert!(!b.step(at(t0, 0), true, true).fire);
-        assert!(!b.step(at(t0, 499), true, true).fire);
-        let fired = b.step(at(t0, 500), true, true);
-        assert_eq!(fired, Press { hide: true, inject: false, fire: true });
-        assert_eq!(b.step(at(t0, 900), true, true), Press { hide: true, ..Press::default() });
-        // Let go: nothing is given back.
-        assert_eq!(b.step(at(t0, 950), false, true), Press::default());
-        assert!(!b.busy());
-        // A new press starts afresh.
-        assert!(!b.step(at(t0, 1000), true, true).fire);
-        assert!(b.step(at(t0, 1500), true, true).fire);
-    }
-
-    #[test]
-    fn out_of_context_the_button_goes_straight_to_the_title() {
-        let t0 = Instant::now();
-        let mut b = HoldTap::default();
-        assert_eq!(b.step(at(t0, 0), true, false), Press::default());
-        assert_eq!(b.step(at(t0, 900), true, false), Press::default());
-        // Context lost in the middle of a hold: given at once, no skip, nothing left over.
-        assert!(b.step(at(t0, 1000), true, true).hide);
-        assert_eq!(b.step(at(t0, 1100), true, false), Press::default());
-        assert_eq!(b.step(at(t0, 1200), false, false), Press::default());
-        assert!(!b.busy());
-    }
-
-    #[test]
-    fn the_two_buttons_together_are_a_chord_not_a_station_change() {
-        let t0 = Instant::now();
-        let mut b = Buttons::default();
-        let ctx = || true;
-        let f = b.step(at(t0, 0), LB, LB, RB, ctx);
-        assert_eq!(f.hide, LB);
-        // RB joins: both go through, no skip, even after the hold time.
-        let f = b.step(at(t0, 100), LB | RB, LB, RB, ctx);
-        assert_eq!((f.hide, f.skip), (0, None));
-        let f = b.step(at(t0, 900), LB | RB, LB, RB, ctx);
-        assert_eq!((f.hide, f.skip), (0, None));
-    }
-
-    #[test]
-    fn next_and_previous_skip_their_own_way_and_idle_costs_no_context_read() {
-        let t0 = Instant::now();
-        let mut b = Buttons::default();
-        let never = || -> bool { panic!("the context is read only when a station button is involved") };
-        assert_eq!(b.step(at(t0, 0), 0x4, LB, RB, never), Filter::default());
-        b.step(at(t0, 10), RB, LB, RB, || true);
-        let f = b.step(at(t0, 600), RB, LB, RB, || true);
-        assert_eq!((f.hide, f.skip), (RB, Some(Skip::Next)));
-        b.step(at(t0, 700), 0, LB, RB, || true);
-        b.step(at(t0, 710), LB, LB, RB, || true);
-        let f = b.step(at(t0, 1300), LB, LB, RB, || true);
-        assert_eq!(f.skip, Some(Skip::Previous));
     }
 
     #[test]
@@ -1107,23 +935,6 @@ mod tests {
         assert!(!d.step(at(t0, 100), false, true));
         assert!(!d.step(at(t0, 150), true, false));
         assert!(!d.step(at(t0, 250), false, true), "the first press was forgotten");
-    }
-
-    #[test]
-    fn the_learning_chord_fires_once_after_a_second() {
-        let t0 = Instant::now();
-        let mut h = Hold::default();
-        assert!(!h.step(at(t0, 0), true, LEARN_HOLD));
-        assert!(!h.step(at(t0, 999), true, LEARN_HOLD));
-        assert!(h.step(at(t0, 1000), true, LEARN_HOLD));
-        assert!(!h.step(at(t0, 3000), true, LEARN_HOLD));
-        assert!(!h.step(at(t0, 3100), false, LEARN_HOLD));
-        assert!(!h.step(at(t0, 3200), true, LEARN_HOLD));
-        assert!(h.step(at(t0, 4200), true, LEARN_HOLD));
-        // Let go early: nothing.
-        assert!(!h.step(at(t0, 5000), true, LEARN_HOLD));
-        assert!(!h.step(at(t0, 5500), false, LEARN_HOLD));
-        assert!(!h.step(at(t0, 6600), false, LEARN_HOLD));
     }
 
     #[test]
