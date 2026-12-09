@@ -10,7 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// Where an option is shown.
+/// Where an option comes from in the launcher's sheet (`super::look`'s layout says where the menu
+/// shows it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Category {
     Image,
@@ -18,19 +19,6 @@ pub(super) enum Category {
     Stability,
     Saves,
     Advanced,
-}
-
-impl Category {
-    /// The section's title, a message key.
-    pub(super) fn title(self) -> &'static str {
-        match self {
-            Category::Image => "t2.section.image",
-            Category::Performance => "t2.section.performance",
-            Category::Stability => "t2.section.stability",
-            Category::Saves => "t2.section.saves",
-            Category::Advanced => "t2.section.advanced",
-        }
-    }
 }
 
 /// One switch: its variable, where it shows, its name and what it does (French, English), and

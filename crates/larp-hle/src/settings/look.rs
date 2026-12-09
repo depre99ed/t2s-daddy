@@ -94,69 +94,89 @@ struct Tab {
     sections: Vec<Section>,
 }
 
-/// The tested options' places: tab, then its sections and their keys. A
-/// key that is not an option is passed over; `*name` is one of the menu's own rows (`*binds`:
-/// every key of the mouse and keyboard), `+name` one of the start options (`super::extra`).
+/// The tab of the untested options' section "Advanced graphics": the message of its name.
+const TAB_ADVANCED: &str = "t2.tab.advanced";
+
+/// The options' places: tab, then its sections and their keys, in the order shown (the most used
+/// first). A key that is not an option is passed over; `*name` is one of the menu's own rows
+/// (`*binds`: every key of the mouse and keyboard; `*profiles`: every profile; `*untestedN`: the
+/// untested options of [`untested_tab`]'s section N), `+name` one of the start options
+/// (`super::extra`), `@LARP_X` one of the runner's (`@LARP_X*`: every one whose variable starts so;
+/// `@cat:performance`, `@cat:stability`, `@cat:saves`: a category; `@rest`: those no place names).
+/// Every option is in one place only: the first that names it.
 const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
-        "look.tab.display",
+        "t2.tab.image",
         &[
-            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
-            ("look.section.image", &["gamma", "exposure"]),
-            ("look.section.language", &["language"]),
-            ("look.section.output", &["+stretch"]),
-            ("look.section.menu", &["*see", "*text", "*export", "*import", "*restart"]),
+            ("t2.section.profiles", &["*profiles"]),
+            (
+                "t2.section.display",
+                &["+display_mode", "resolution", "frame_rate", "sync_interval", "@LARP_NO_TEARING", "+stretch", "*console"],
+            ),
+            (
+                "t2.section.dlss",
+                &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening", "@LARP_SHARPENING", "@LARP_DLSS_PRESET"],
+            ),
+            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend", "+mfg_unlocker", "reflex"]),
+            (
+                "t2.section.quality",
+                &["+graphics_preset", "texture_detail", "taa", "motion_blur", "motion_blur_limit", "motion_blur_scale"],
+            ),
+            ("t2.section.brightness", &["gamma", "exposure"]),
+            ("t2.section.dlss5", &["@LARP_DLSS_NR*"]),
+        ],
+    ),
+    (
+        TAB_ADVANCED,
+        &[
+            ("t2.section.shadows", &["*untested0"]),
+            ("t2.section.textures", &["*untested1"]),
+            ("t2.section.water", &["*untested2"]),
+            ("look.section.other", &["*untested3"]),
         ],
     ),
     (
         "look.tab.controls",
         &[
-            ("look.section.mouse", &["*mnk_enabled", "+sensitivity", "+invert_y", "+wheel_invert"]),
-            ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
-            ("look.section.vehicle", &["*keyboard_driving"]),
             ("look.section.pad", &["+controls", "+prompts", "+ds_triggers"]),
+            ("t2.section.mnk", &["*mnk_enabled", "+sensitivity", "+invert_y", "+wheel_invert"]),
             ("look.section.keys", &["*controls_profile", "*binds", "*controls_reset", "*controls_fps"]),
+            ("t2.section.camera_vehicle", &["first_person", "+vehicle_auto_center", "*keyboard_driving"]),
         ],
     ),
     (
-        "look.tab.hud",
+        "t2.tab.interface",
         &[
-            ("look.section.indicators", &["+advisor"]),
             ("look.section.panels", &["+panel_shown", "+perf_overlay"]),
             ("look.section.panel_place", &["+panel_corner", "*panel_x", "*panel_y", "+panel_scale", "*panel_reset"]),
             ("look.section.strip", &["*strip_bg", "*strip_bg_opacity", "*strip_text", "*strip_items"]),
+            ("look.section.indicators", &["+advisor"]),
+            ("t2.section.game_hud", &["hud_placement", "hud_scale"]),
+            ("look.section.language", &["language"]),
+            ("look.section.menu", &["*see", "*text", "*export", "*import", "*restart"]),
         ],
     ),
     (
-        "look.tab.memory",
-        &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
+        "t2.tab.saves",
+        &[("t2.section.now", &["*save_now", "*save_last"]), ("t2.section.saves", &["@cat:saves"])],
     ),
     (
-        "look.tab.upscaling",
+        "t2.tab.runner",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
-            ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
-        ],
-    ),
-    (
-        "look.tab.frames",
-        &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
-            ("look.section.compat", &["+mfg_unlocker"]),
-            ("look.section.latency", &["reflex"]),
-            ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
+            (
+                "t2.section.perf_memory",
+                &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv", "@cat:performance", "@cat:stability"],
+            ),
+            ("t2.section.radio", &["@LARP_RADIO*", "@LARP_MUSIC_DIR", "@LARP_SPOTIFY_SOURCE"]),
+            ("t2.section.advanced", &["@rest"]),
         ],
     ),
 ];
 
-/// The untested options' tabs, by their keys.
-const UNTESTED_TABS: [&str; 4] = ["look.tab.quality", "look.tab.shadows", "look.tab.textures", "look.tab.water"];
-
+/// The untested options' sections, 0 to 3: shadows, textures and distance, water, the others.
 fn untested_tab(key: &str) -> usize {
     if key.contains("shadow") || key.starts_with("rt_") {
-        1
-    } else if key.starts_with("water") || key.starts_with("volumetrics") {
-        3
+        0
     } else if key.starts_with("tex_")
         || key.contains("lod")
         || key.contains("texture")
@@ -164,115 +184,155 @@ fn untested_tab(key: &str) -> usize {
         || key.contains("cull")
         || key.contains("decoration")
     {
+        1
+    } else if key.starts_with("water") || key.starts_with("volumetrics") {
         2
     } else {
-        0
+        3
+    }
+}
+
+/// What the layout has placed so far, and what decides whether a row is there.
+struct Placing<'a> {
+    s: &'a State,
+    /// Per option of the state.
+    placed: Vec<bool>,
+    /// Per runner option.
+    runner_placed: Vec<bool>,
+    /// The launcher's file is there: the runner's options are.
+    runner: bool,
+    /// The saves' rows are there (the assist observes, or the runner is).
+    saves: bool,
+    profiles: usize,
+}
+
+impl Placing<'_> {
+    /// The rows of one key of the layout; none for a key that is nothing here.
+    fn items(&mut self, k: &str) -> Vec<Item> {
+        let one = |item: Item| vec![item];
+        match k {
+            "*profiles" => (0..self.profiles).map(Item::Profile).collect(),
+            "*save_now" if self.saves => one(Item::SaveNow),
+            "*save_last" if self.saves => one(Item::SaveLast),
+            "*see" => one(Item::See),
+            "*text" => one(Item::Text),
+            "*heap" => one(Item::Heap),
+            "*restart" => one(Item::Restart),
+            "*export" => one(Item::Export),
+            "*import" => one(Item::Import),
+            "*keyboard_driving" => one(Item::KeyboardDriving),
+            "*panel_x" => one(Item::Offset(Axis::X)),
+            "*panel_y" => one(Item::Offset(Axis::Y)),
+            "*panel_reset" => one(Item::PlaceReset),
+            "*console" => one(Item::Console),
+            "*mnk_enabled" => one(Item::MouseKeyboard),
+            "*controls_profile" => one(Item::ControlsProfile),
+            "*binds" => (0..mouse::CONTROLS.len()).map(Item::Bind).collect(),
+            "*controls_reset" => one(Item::ControlsReset),
+            "*controls_fps" => one(Item::StandardFps),
+            "*strip_bg" => one(Item::StripColour(Colour::Bg)),
+            "*strip_text" => one(Item::StripColour(Colour::Text)),
+            "*strip_bg_opacity" => one(Item::StripOpacity),
+            "*strip_items" => strip::rows().into_iter().map(Item::StripItem).collect(),
+            _ if k.starts_with("*untested") => {
+                let n: usize = k["*untested".len()..].parse().unwrap_or(usize::MAX);
+                let mut out = Vec::new();
+                for (o, opt) in self.s.opts.iter().enumerate() {
+                    if opt.def.page == Page::Untested && !self.placed[o] && untested_tab(opt.def.key) == n {
+                        self.placed[o] = true;
+                        out.push(Item::Opt(o));
+                    }
+                }
+                out
+            }
+            _ if k.starts_with('*') => Vec::new(),
+            _ => {
+                if let Some(key) = k.strip_prefix('+') {
+                    return super::extra::start(key).map(Item::Start).into_iter().collect();
+                }
+                if let Some(spec) = k.strip_prefix('@') {
+                    return self.runner_items(spec);
+                }
+                let Some(o) = self.s.opts.iter().position(|o| o.def.key == k) else { return Vec::new() };
+                if self.s.opts[o].def.page != Page::Picture || self.placed[o] {
+                    return Vec::new();
+                }
+                self.placed[o] = true;
+                one(Item::Opt(o))
+            }
+        }
+    }
+
+    /// The runner's options a spec names, those not placed yet.
+    fn runner_items(&mut self, spec: &str) -> Vec<Item> {
+        use super::runner::{Category, OPTIONS};
+        if !self.runner {
+            return Vec::new();
+        }
+        let wanted = |i: usize| -> bool {
+            let o = &OPTIONS[i];
+            if spec == "rest" {
+                true
+            } else if let Some(c) = spec.strip_prefix("cat:") {
+                let c = match c {
+                    "performance" => Category::Performance,
+                    "stability" => Category::Stability,
+                    "saves" => Category::Saves,
+                    _ => return false,
+                };
+                o.category == c
+            } else if let Some(prefix) = spec.strip_suffix('*') {
+                o.key.starts_with(prefix)
+            } else {
+                o.key == spec
+            }
+        };
+        let mut out = Vec::new();
+        for i in 0..OPTIONS.len() {
+            if !self.runner_placed[i] && wanted(i) {
+                self.runner_placed[i] = true;
+                out.push(Item::Runner(i));
+            }
+        }
+        out
     }
 }
 
 /// The tabs with the options there are, every option in one of them.
 fn tabs(s: &State) -> Vec<Tab> {
-    let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
-    let mut placed = vec![false; s.opts.len()];
+    let profiles = super::profiles::with(|list| list.len());
+    tabs_with(s, super::runner::available(), crate::save_assist::observing(), profiles)
+}
+
+/// [`tabs`] given whether the launcher's file is there, whether the save assist observes, and how
+/// many profiles there are.
+fn tabs_with(s: &State, runner: bool, observing: bool, profiles: usize) -> Vec<Tab> {
+    let mut at = Placing {
+        s,
+        placed: vec![false; s.opts.len()],
+        runner_placed: vec![false; super::runner::OPTIONS.len()],
+        runner,
+        saves: observing || runner,
+        profiles,
+    };
     let mut tabs: Vec<Tab> = LAYOUT
         .iter()
         .map(|(name, sections)| Tab {
             name,
             sections: sections
                 .iter()
-                .map(|(title, keys)| Section {
-                    title,
-                    items: keys
-                        .iter()
-                        .flat_map(|&k| -> Vec<Item> {
-                            let one = |item: Item| vec![item];
-                            match k {
-                                "*see" => one(Item::See),
-                                "*text" => one(Item::Text),
-                                "*heap" => one(Item::Heap),
-                                "*restart" => one(Item::Restart),
-                                "*export" => one(Item::Export),
-                                "*import" => one(Item::Import),
-                                "*keyboard_driving" => one(Item::KeyboardDriving),
-                                "*panel_x" => one(Item::Offset(Axis::X)),
-                                "*panel_y" => one(Item::Offset(Axis::Y)),
-                                "*panel_reset" => one(Item::PlaceReset),
-                                "*console" => one(Item::Console),
-                                "*mnk_enabled" => one(Item::MouseKeyboard),
-                                "*controls_profile" => one(Item::ControlsProfile),
-                                "*binds" => (0..mouse::CONTROLS.len()).map(Item::Bind).collect(),
-                                "*controls_reset" => one(Item::ControlsReset),
-                                "*controls_fps" => one(Item::StandardFps),
-                                "*strip_bg" => one(Item::StripColour(Colour::Bg)),
-                                "*strip_text" => one(Item::StripColour(Colour::Text)),
-                                "*strip_bg_opacity" => one(Item::StripOpacity),
-                                "*strip_items" => strip::rows().into_iter().map(Item::StripItem).collect(),
-                                _ => {
-                                    if let Some(key) = k.strip_prefix('+') {
-                                        return super::extra::start(key).map(Item::Start).into_iter().collect();
-                                    }
-                                    let Some(o) = find(k).filter(|&o| s.opts[o].def.page == Page::Picture) else { return Vec::new() };
-                                    placed[o] = true;
-                                    one(Item::Opt(o))
-                                }
-                            }
-                        })
-                        .collect(),
-                })
+                .map(|(title, keys)| Section { title, items: keys.iter().flat_map(|&k| at.items(k)).collect() })
                 .collect(),
         })
         .collect();
-    // Tested options this layout does not name: under "Other" in the first tab.
+    // Tested options this layout does not name: under "Other" in the first tab, before its last
+    // section (the experimental one).
     let other: Vec<Item> = (0..s.opts.len())
-        .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
+        .filter(|&o| !at.placed[o] && s.opts[o].def.page == Page::Picture)
         .map(Item::Opt)
         .collect();
-    tabs[0].sections.push(Section { title: "look.section.other", items: other });
-    // The runner's own tabs: the saves (with the save assist, or the launcher's file to turn it
-    // on), its options (with the launcher's file), before the untested ones; the profiles first.
-    let runner = super::runner::available();
-    let of = |c: super::runner::Category| -> Vec<Item> {
-        if !runner {
-            return Vec::new();
-        }
-        (0..super::runner::OPTIONS.len()).filter(|&i| super::runner::OPTIONS[i].category == c).map(Item::Runner).collect()
-    };
-    if crate::save_assist::observing() || runner {
-        use super::runner::Category;
-        tabs.push(Tab {
-            name: "t2.tab.saves",
-            sections: vec![
-                Section { title: "t2.section.now", items: vec![Item::SaveNow, Item::SaveLast] },
-                Section { title: Category::Saves.title(), items: of(Category::Saves) },
-            ],
-        });
-    }
-    if runner {
-        use super::runner::Category;
-        tabs.push(Tab {
-            name: "t2.tab.runner",
-            sections: [Category::Image, Category::Performance, Category::Stability, Category::Advanced]
-                .into_iter()
-                .map(|c| Section { title: c.title(), items: of(c) })
-                .collect(),
-        });
-    }
-    let profiles = super::profiles::with(|list| list.len());
-    if profiles > 0 {
-        tabs.insert(
-            0,
-            Tab { name: "t2.tab.profiles", sections: vec![Section { title: "t2.section.profiles", items: (0..profiles).map(Item::Profile).collect() }] },
-        );
-    }
-    let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
-    for (o, opt) in s.opts.iter().enumerate() {
-        if opt.def.page == Page::Untested {
-            untested[untested_tab(opt.def.key)].push(Item::Opt(o));
-        }
-    }
-    for (name, items) in UNTESTED_TABS.iter().zip(untested) {
-        tabs.push(Tab { name, sections: vec![Section { title: "look.section.untested", items }] });
-    }
+    let last = tabs[0].sections.len().saturating_sub(1);
+    tabs[0].sections.insert(last, Section { title: "look.section.other", items: other });
     for t in &mut tabs {
         t.sections.retain(|s| !s.items.is_empty());
     }
@@ -835,7 +895,7 @@ fn view(s: &State) -> View {
                 }
                 Item::Profile(i) => {
                     let (name, on) = super::profiles::with(|list| {
-                        list.get(i).map(|p| (p.name.clone(), super::profiles::active(s, p))).unwrap_or_default()
+                        list.get(i).map(|p| (p.label(), super::profiles::active(s, p))).unwrap_or_default()
                     });
                     let value = t(if on { "t2.profile.active" } else { "t2.profile.apply" }).to_owned();
                     Line::Row { label: name, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
@@ -1086,8 +1146,8 @@ fn view(s: &State) -> View {
             let notes = super::profiles::with(|list| list.get(i).map(|p| super::profiles::summary(s, p)).unwrap_or_default());
             let mut lines = vec![t("t2.profile.sets").to_owned()];
             lines.extend(notes.into_iter().map(|n| format!("\t{n}")));
-            let name = super::profiles::with(|list| list.get(i).map(|p| p.name.clone()).unwrap_or_default());
-            (name, t("t2.profile.about").to_owned(), Vec::new(), lines)
+            let (name, about) = super::profiles::with(|list| list.get(i).map(|p| (p.label(), p.about())).unwrap_or_default());
+            (name, about, Vec::new(), lines)
         }
         Some(Item::SaveNow) => {
             let notes = if crate::save_assist::takes_input() { Vec::new() } else { vec![t("t2.save.now.off").to_owned()] };
@@ -1257,7 +1317,7 @@ fn view(s: &State) -> View {
         }
         None => (String::new(), String::new(), Vec::new(), Vec::new()),
     };
-    if tabs[tab].sections.iter().any(|s| s.title == "look.section.untested") {
+    if tabs[tab].name == TAB_ADVANCED {
         notes.push(format!("\t{}", t("menu.page_about.untested")));
     }
     let foot_note = match &s.menu.note {
@@ -1442,11 +1502,150 @@ mod tests {
 
     #[test]
     fn untested_tabs() {
-        assert_eq!(untested_tab("shadow_soft_shadows"), 1);
-        assert_eq!(untested_tab("rt_local_shadows"), 1);
-        assert_eq!(untested_tab("water_quality"), 3);
-        assert_eq!(untested_tab("tex_lod_scale_hd"), 2);
-        assert_eq!(untested_tab("lighting_quality"), 0);
+        assert_eq!(untested_tab("shadow_soft_shadows"), 0);
+        assert_eq!(untested_tab("rt_local_shadows"), 0);
+        assert_eq!(untested_tab("water_quality"), 2);
+        assert_eq!(untested_tab("tex_lod_scale_hd"), 1);
+        assert_eq!(untested_tab("lighting_quality"), 3);
+    }
+
+    /// A state with every option the menu knows, none set.
+    fn full_state() -> State {
+        State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts: larp_game::settings::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+                .collect(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        }
+    }
+
+    /// The six tabs and their sections, in order, as the player sees them.
+    #[test]
+    fn the_menu_has_six_tabs_with_their_sections() {
+        let s = full_state();
+        let all = tabs_with(&s, true, true, 3);
+        let names: Vec<_> = all.iter().map(|t| t.name).collect();
+        assert_eq!(names, ["t2.tab.image", "t2.tab.advanced", "look.tab.controls", "t2.tab.interface", "t2.tab.saves", "t2.tab.runner"]);
+        let sections = |n: usize| -> Vec<&str> { all[n].sections.iter().map(|s| s.title).collect() };
+        assert_eq!(
+            sections(0),
+            [
+                "t2.section.profiles",
+                "t2.section.display",
+                "t2.section.dlss",
+                "look.section.generation",
+                "t2.section.quality",
+                "t2.section.brightness",
+                "t2.section.dlss5"
+            ]
+        );
+        assert_eq!(sections(1), ["t2.section.shadows", "t2.section.textures", "t2.section.water", "look.section.other"]);
+        assert_eq!(sections(2), ["look.section.pad", "t2.section.mnk", "look.section.keys", "t2.section.camera_vehicle"]);
+        assert_eq!(
+            sections(3),
+            [
+                "look.section.panels",
+                "look.section.panel_place",
+                "look.section.strip",
+                "look.section.indicators",
+                "t2.section.game_hud",
+                "look.section.language",
+                "look.section.menu"
+            ]
+        );
+        assert_eq!(sections(4), ["t2.section.now", "t2.section.saves"]);
+        assert_eq!(sections(5), ["t2.section.perf_memory", "t2.section.radio", "t2.section.advanced"]);
+    }
+
+    /// Every option, every row of the menu's own and every runner option is in exactly one row of
+    /// one tab: none is lost by the layout, none is shown twice.
+    #[test]
+    fn every_option_is_in_one_row_of_one_tab() {
+        use super::super::{extra, runner};
+        let s = full_state();
+        let all = tabs_with(&s, true, true, 3);
+        let items: Vec<Item> = all.iter().flat_map(rows).collect();
+        for (i, item) in items.iter().enumerate() {
+            assert!(!items[..i].contains(item), "{item:?} is shown twice");
+        }
+        let mut expected: Vec<Item> = (0..s.opts.len()).map(Item::Opt).collect();
+        expected.extend((0..extra::STARTS.len()).map(Item::Start));
+        expected.extend((0..runner::OPTIONS.len()).map(Item::Runner));
+        expected.extend((0..3).map(Item::Profile));
+        expected.extend((0..mouse::CONTROLS.len()).map(Item::Bind));
+        expected.extend(strip::rows().into_iter().map(Item::StripItem));
+        expected.extend([
+            Item::Console,
+            Item::See,
+            Item::Text,
+            Item::Heap,
+            Item::Export,
+            Item::Import,
+            Item::Restart,
+            Item::KeyboardDriving,
+            Item::SaveNow,
+            Item::SaveLast,
+            Item::Offset(Axis::X),
+            Item::Offset(Axis::Y),
+            Item::PlaceReset,
+            Item::MouseKeyboard,
+            Item::ControlsProfile,
+            Item::ControlsReset,
+            Item::StandardFps,
+            Item::StripColour(Colour::Bg),
+            Item::StripColour(Colour::Text),
+            Item::StripOpacity,
+        ]);
+        for item in &expected {
+            assert!(items.contains(item), "{item:?} is in no tab");
+        }
+        assert_eq!(items.len(), expected.len(), "a row nobody expects");
+    }
+
+    /// Without the launcher's file there are no runner rows and no profile row, and the other
+    /// options all stay.
+    #[test]
+    fn without_the_runner_only_its_rows_go() {
+        let s = full_state();
+        let all = tabs_with(&s, false, false, 0);
+        let items: Vec<Item> = all.iter().flat_map(rows).collect();
+        assert!(items.iter().all(|i| !matches!(i, Item::Runner(_) | Item::Profile(_) | Item::SaveNow | Item::SaveLast)));
+        assert!((0..s.opts.len()).all(|o| items.contains(&Item::Opt(o))));
+        assert!(all.iter().all(|t| t.name != "t2.tab.saves"));
+    }
+
+    /// The runner's options go where the player looks for them: the model and the sharpening with
+    /// DLSS, the neural rendering last of the picture, the radio on its own, the saves in theirs.
+    #[test]
+    fn the_runner_options_sit_by_what_they_do() {
+        use super::super::runner::OPTIONS;
+        let s = full_state();
+        let all = tabs_with(&s, true, true, 1);
+        let section_of = |key: &str| -> (&str, &str) {
+            let i = OPTIONS.iter().position(|o| o.key == key).expect(key);
+            all.iter()
+                .flat_map(|t| t.sections.iter().map(move |s| (t.name, s)))
+                .find(|(_, s)| s.items.contains(&Item::Runner(i)))
+                .map(|(t, s)| (t, s.title))
+                .expect("placed")
+        };
+        assert_eq!(section_of("LARP_DLSS_PRESET"), ("t2.tab.image", "t2.section.dlss"));
+        assert_eq!(section_of("LARP_SHARPENING"), ("t2.tab.image", "t2.section.dlss"));
+        assert_eq!(section_of("LARP_NO_TEARING"), ("t2.tab.image", "t2.section.display"));
+        assert_eq!(section_of("LARP_DLSS_NR_SKIN"), ("t2.tab.image", "t2.section.dlss5"));
+        assert_eq!(section_of("LARP_RADIO_VOLUME"), ("t2.tab.runner", "t2.section.radio"));
+        assert_eq!(section_of("LARP_MUSIC_DIR"), ("t2.tab.runner", "t2.section.radio"));
+        assert_eq!(section_of("LARP_SPOTIFY_SOURCE"), ("t2.tab.runner", "t2.section.radio"));
+        assert_eq!(section_of("LARP_RECORD_PRIORITY"), ("t2.tab.runner", "t2.section.perf_memory"));
+        assert_eq!(section_of("LARP_ALLOCATOR_LIFE"), ("t2.tab.runner", "t2.section.perf_memory"));
+        assert_eq!(section_of("LARP_SAVE_KEY"), ("t2.tab.saves", "t2.section.saves"));
+        assert_eq!(section_of("LARP_CARD_TIMES"), ("t2.tab.runner", "t2.section.advanced"));
     }
 
     #[test]
@@ -1467,7 +1666,7 @@ mod tests {
     /// shows the strip while it is picked.
     #[test]
     fn the_panels_place_and_size_rows_sit_together_and_show_the_strip() {
-        let hud = LAYOUT.iter().find(|(tab, _)| *tab == "look.tab.hud").expect("the HUD tab");
+        let hud = LAYOUT.iter().find(|(tab, _)| *tab == "t2.tab.interface").expect("the interface tab");
         let place = hud.1.iter().find(|(title, _)| *title == "look.section.panel_place").expect("its section");
         assert_eq!(place.1, ["+panel_corner", "*panel_x", "*panel_y", "+panel_scale", "*panel_reset"]);
         let start = |key: &str| Item::Start(super::super::extra::start(key).expect(key));
@@ -1498,7 +1697,7 @@ mod tests {
             applied: false,
         };
         let all = tabs(&s);
-        let tab = all.iter().position(|t| t.name == "look.tab.hud").expect("the HUD tab");
+        let tab = all.iter().position(|t| t.name == "t2.tab.interface").expect("the interface tab");
         let row = rows(&all[tab]).iter().position(|&i| i == Item::Offset(Axis::X)).expect("the offset's row");
         s.menu.look.tab = tab;
         s.menu.look.row = vec![0; all.len()];

@@ -26,19 +26,12 @@ fn hints() -> Vec<(Key, String)> {
 
 fn tabs() -> Vec<String> {
     [
-        "Profils",
-        "Affichage",
+        "Image",
+        "Graphismes avancés (non testés)",
         "Commandes",
-        "HUD et stats",
-        "Mémoire",
-        "Mise à l’échelle",
-        "Images",
+        "Interface",
         "Sauvegardes",
-        "Options du runner",
-        "Qualité",
-        "Ombres",
-        "Textures",
-        "Eau et volumétrie",
+        "Runner",
     ]
     .map(String::from)
     .to_vec()
@@ -68,8 +61,12 @@ fn base(tab: usize, lines: Vec<Line>, picked: usize, help: Help, device: Device)
 
 fn display(device: Device) -> MenuView {
     let lines = vec![
-        Line::Section("Sortie".into()),
-        row("Console", "Xbox Series X", Control::Choice { many: true }),
+        Line::Section("Profils".into()),
+        row("Qualité", "Appliquer", Control::Action),
+        Line::Row(Row { label: "Équilibré".into(), value: "Actif".into(), control: Control::Info, dim: false, dot: Some(Tone::Ok) }),
+        row("Performance", "Appliquer", Control::Action),
+        row("Beau", "Appliquer", Control::Action),
+        Line::Section("Affichage".into()),
         row("Mode d’affichage", "Fenêtré sans bordure", Control::Choice { many: true }),
         Line::Row(Row {
             label: "Résolution de sortie".into(),
@@ -80,17 +77,13 @@ fn display(device: Device) -> MenuView {
         }),
         row("Limite d’images", "60", Control::Choice { many: true }),
         row("Synchronisation verticale", "", Control::Switch(true)),
-        Line::Section("Image".into()),
+        row("Console", "Xbox Series X", Control::Choice { many: true }),
+        Line::Section("DLSS".into()),
+        row("Mise à l’échelle", "DLSS", Control::Choice { many: true }),
+        row("Mode de mise à l’échelle", "qualité", Control::Choice { many: true }),
+        Line::Section("Luminosité".into()),
         row("Gamma", "défaut (T2's Daddy)", Control::Choice { many: true }),
         row("Exposition", "0", Control::Choice { many: true }),
-        Line::Section("Langue".into()),
-        row("Langue", "Français", Control::Choice { many: true }),
-        Line::Section("Menu".into()),
-        row("Transparence", "20 %", Control::Choice { many: true }),
-        row("Taille du texte", "Petite", Control::Choice { many: true }),
-        row("Exporter les réglages", "Exporter", Control::Action),
-        row("Importer des réglages", "Importer", Control::Action),
-        row("Redémarrer le jeu", "Redémarrer", Control::Action),
     ];
     let help = Help {
         title: "Mode d’affichage".into(),
@@ -99,17 +92,12 @@ fn display(device: Device) -> MenuView {
         badges: vec![("En direct".into(), Tone::Ok)],
         notes: vec!["Cette session : fenêtre sans bordure.".into()],
     };
-    base(1, lines, 3, help, device)
+    base(0, lines, 6, help, device)
 }
 
 fn runner(device: Device) -> MenuView {
     let lines = vec![
-        Line::Section("Image".into()),
-        row("Modèle DLSS", "Par défaut (M)", Control::Choice { many: true }),
-        row("Netteté de l’image agrandie", "Par défaut (aucune)", Control::Choice { many: true }),
-        row("Anti-pulsation de l’image", "Par défaut (non)", Control::Choice { many: true }),
-        row("Vecteurs de mouvement (génération d’images DLSS)", "Par défaut (pixels)", Control::Choice { many: true }),
-        Line::Section("Performance".into()),
+        Line::Section("Performance et mémoire".into()),
         Line::Row(Row {
             label: "Barrières de la carte graphique".into(),
             value: "Doublons seulement".into(),
@@ -119,9 +107,12 @@ fn runner(device: Device) -> MenuView {
         }),
         row("Priorité des fils de préparation", "Par défaut (non)", Control::Choice { many: true }),
         row("Attente Reflex avant chaque image", "Par défaut (oui)", Control::Choice { many: true }),
-        row("Shaders : barrières à 32 fils", "Par défaut (celui du runner)", Control::Choice { many: true }),
-        Line::Section("Stabilité".into()),
         row("Recyclage de la mémoire des commandes", "Oui (256)", Control::Choice { many: true }),
+        Line::Section("Radio musique".into()),
+        row("Radio du jeu", "Spotify", Control::Choice { many: true }),
+        row("Volume de base", "40", Control::Choice { many: true }),
+        Line::Section("Avancé".into()),
+        row("Shaders : barrières à 32 fils", "Par défaut (celui du runner)", Control::Choice { many: true }),
     ];
     let help = Help {
         title: "Barrières de la carte graphique".into(),
@@ -129,7 +120,7 @@ fn runner(device: Device) -> MenuView {
         badges: vec![("Au prochain lancement".into(), Tone::Wait), ("Expérimental".into(), Tone::Plain)],
         notes: vec!["Cette session : Par défaut (non). Écrit dans launcher.ini (LARP_BARRIERS).".into()],
     };
-    let mut v = base(8, lines, 6, help, device);
+    let mut v = base(5, lines, 1, help, device);
     v.note = Some(("LARP_BARRIERS = dedup écrit dans launcher.ini (prochain lancement).".into(), Tone::Plain));
     v
 }
@@ -150,12 +141,12 @@ fn saves(device: Device) -> MenuView {
         badges: Vec::new(),
         notes: Vec::new(),
     };
-    base(7, lines, 1, help, device)
+    base(4, lines, 1, help, device)
 }
 
 fn profiles(device: Device) -> MenuView {
     let lines = vec![
-        Line::Section("Profils en un clic".into()),
+        Line::Section("Profils".into()),
         row("Qualité", "Appliquer", Control::Action),
         Line::Row(Row { label: "Équilibré".into(), value: "Actif".into(), control: Control::Info, dim: false, dot: Some(Tone::Ok) }),
         row("Performance", "Appliquer", Control::Action),
@@ -172,7 +163,7 @@ fn profiles(device: Device) -> MenuView {
     base(0, lines, 3, help, device)
 }
 
-/// The HUD tab with the strip's place and size, the vertical offset picked (the strip shows
+/// The interface tab with the strip's place and size, the vertical offset picked (the strip shows
 /// meanwhile where it goes).
 fn hud(device: Device, range: String) -> MenuView {
     let lines = vec![
@@ -217,7 +208,7 @@ fn strip_all_pink(h: u32) -> (u32, u32, Vec<[u8; 4]>) {
     super::stats_preview(41.0, 33.0, 97.0, 182.0, (9_900_000_000, 11_800_000_000), Some((2, 82.0)), h, 1.0, Some(ALL_PINK))
 }
 
-/// The HUD tab scrolled to its "Panneau F9" section: no background, the text pink, then the
+/// The interface tab scrolled to its "Panneau F9" section: no background, the text pink, then the
 /// figures shown in their order and the others; the text colour picked.
 fn strip_section(device: Device) -> MenuView {
     let on = |label: &str| row(label, "", Control::Switch(true));
@@ -383,11 +374,11 @@ fn render_menu_preview() {
 #[test]
 fn the_tabs_column_holds_every_tab_at_1080p() {
     let v = display(Device::Keyboard);
-    assert_eq!(v.tabs.len(), 13);
+    assert_eq!(v.tabs.len(), 6);
     let (pw, _, _) = super::menu::paint(&v, 1920, 1080).expect("painted");
     assert_eq!(pw, 760);
-    // 13 tabs of 36 pixels under the keys fit between the head and the foot (64 + 52 high).
-    assert!(52 + 13 * 36 <= 1080 - 64 - 52 - 8);
+    // 6 tabs of 36 pixels under the keys fit between the head and the foot (64 + 52 high).
+    assert!(52 + 6 * 36 <= 1080 - 64 - 52 - 8);
 }
 
 /// The strip at 4K and at 720p lands where the anchor and the offset say, scaled to the output's
