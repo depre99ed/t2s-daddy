@@ -224,6 +224,7 @@
         "look.start.fg_backend.about": "Quem apresenta e dá o ritmo aos quadros gerados pelo DLSS: o ritmo próprio do T2's Daddy ou o NVIDIA Streamline (tempos de quadro mais estáveis). O Streamline precisa de suas DLLs (sl.interposer.dll e seus plugins) em uma pasta streamline ao lado do T2sDaddy.exe ou onde LARP_STREAMLINE_DIR indicar. Aplicado na próxima inicialização.",
         "look.start.fg_backend.label": "Ritmo da geração de quadros",
         "look.start.fixed": "Definido pelo ambiente ou pela linha de comando: não é alterado aqui.",
+        "look.panel_shown.confirm": "Enter ou A mostra ou oculta o painel; esquerda, direita e a tecla padrão não o alteram.",
         "look.start.fixed_by": "Definido por {0}: a escolha do menu não é usada.",
         "look.start.graphics_preset.about": "Aplica um perfil gráfico reversível: upscaling Ultra Performance e texturas dois níveis abaixo. Resolução, geração de quadros, limites de memória e outras configurações permanecem inalterados. Pressione A para aplicar ou restaurar os valores anteriores.",
         "look.start.graphics_preset.label": "Perfil de desempenho",

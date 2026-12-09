@@ -225,6 +225,7 @@
         "look.start.fg_backend.about": "Who presents and paces DLSS's generated frames: T2's Daddy's own pacer, or NVIDIA Streamline (steadier frame times). Streamline needs its DLLs (sl.interposer.dll and its plugins) in a streamline folder beside T2sDaddy.exe or where LARP_STREAMLINE_DIR says. Takes effect at the next start.",
         "look.start.fg_backend.label": "Frame generation pacing",
         "look.start.fixed": "Fixed by the environment or the command line: not changed here.",
+        "look.panel_shown.confirm": "Enter or A shows or hides the panel; left, right and the default key leave it as it is.",
         "look.start.fixed_by": "Fixed by {0}: the menu’s choice is not used.",
         "look.start.graphics_preset.about": "Applies a reversible graphics preset: ultra-performance upscaling and textures two levels down. It leaves resolution, frame generation, memory budgets and other settings unchanged. Press A to apply or restore the previous values.",
         "look.start.graphics_preset.label": "Performance preset",

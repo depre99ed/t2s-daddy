@@ -228,6 +228,7 @@
         "look.start.fg_backend.about": "Qui présente et cadence les images générées par DLSS : le cadenceur propre à T2's Daddy ou NVIDIA Streamline (temps d’image plus réguliers). Streamline a besoin de ses DLL (sl.interposer.dll et ses modules) dans un dossier streamline à côté de T2sDaddy.exe ou à l’endroit indiqué par LARP_STREAMLINE_DIR. Pris en compte au prochain démarrage.",
         "look.start.fg_backend.label": "Rythme de la génération d’images",
         "look.start.fixed": "Fixé par l’environnement ou la ligne de commande : non modifié ici.",
+        "look.panel_shown.confirm": "Entrée ou A affiche ou cache le panneau ; gauche, droite et la touche par défaut ne le changent pas.",
         "look.start.fixed_by": "Fixé par {0} : le choix du menu n’est pas utilisé.",
         "look.start.graphics_preset.about": "Applique un préréglage graphique réversible : mise à l’échelle Ultra Performance et textures deux niveaux plus bas. La résolution, la génération d’images, les budgets mémoire et les autres réglages restent inchangés. Appuyez sur A pour appliquer ou restaurer les valeurs précédentes.",
         "look.start.graphics_preset.label": "Préréglage de performances",

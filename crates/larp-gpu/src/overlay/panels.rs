@@ -614,4 +614,12 @@ mod tests {
         assert_eq!(seen.len(), 12);
         assert!(seen.contains(&DEFAULT_BG) && seen.contains(&DEFAULT_TEXT));
     }
+
+    /// A list with no figure (empty, blanks, unknown names) still shows the rate.
+    #[test]
+    fn an_empty_list_of_figures_keeps_the_rate() {
+        for value in ["", " , ", "nothing", ",,"] {
+            assert!(items_of(value).contains(&Item::Fps), "{value:?}");
+        }
+    }
 }

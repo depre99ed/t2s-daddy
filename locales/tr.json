@@ -225,6 +225,7 @@
         "look.start.fg_backend.about": "DLSS’in ürettiği kareleri kimin sunduğu ve ritmini kimin verdiği: T2's Daddy’nin kendi ritim ayarlayıcısı veya NVIDIA Streamline (daha dengeli kare süreleri). Streamline’ın DLL’lerine (sl.interposer.dll ve eklentileri) T2sDaddy.exe’nin yanındaki bir streamline klasöründe veya LARP_STREAMLINE_DIR’in gösterdiği yerde ihtiyacı vardır. Bir sonraki başlatmada uygulanır.",
         "look.start.fg_backend.label": "Kare üretimi ritmi",
         "look.start.fixed": "Ortam veya komut satırı tarafından sabitlendi: burada değiştirilmez.",
+        "look.panel_shown.confirm": "Enter veya A paneli gösterir ya da gizler; sol, sağ ve varsayılan tuş onu değiştirmez.",
         "look.start.fixed_by": "{0} ile sabitlendi: menü seçimi kullanılmaz.",
         "look.start.graphics_preset.about": "Geri alınabilir bir grafik profili uygular: Ultra Performance yükseltme ve iki kademe düşük doku ayrıntısı. Çözünürlük, kare oluşturma, bellek bütçeleri ve diğer ayarlar değişmez. Uygulamak veya önceki değerleri geri yüklemek için A tuşuna basın.",
         "look.start.graphics_preset.label": "Performans profili",

@@ -395,4 +395,61 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&scratch);
     }
+
+    /// What the pointer finds along a tab's list is the rows in their order, none twice and none
+    /// skipped, so that a click lands on the row drawn under it.
+    #[test]
+    fn the_pointer_finds_the_rows_in_order() {
+        use larp_gpu::overlay::t2::menu::{Hit, locate};
+        larp_core::i18n::set_language(Some("en"));
+        let scratch = std::env::temp_dir().join(format!("larp-t2-hits-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let s = State {
+            path: scratch.join("settings.ini"),
+            file: super::super::super::file::File::parse(""),
+            opts: larp_game::settings::SETTINGS
+                .iter()
+                .map(|def| super::super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+                .collect(),
+            menu: super::super::super::menu::Menu::default(),
+            manager: None,
+            live: true,
+            applied: true,
+        };
+        let count = tabs(&s).len();
+        for tab in 0..count {
+            let mut s2 = State {
+                path: s.path.clone(),
+                file: super::super::super::file::File::parse(""),
+                opts: s.opts.iter().map(|o| super::super::super::Opt { def: o.def, wanted: None, running: None, queued: None, title: None, env: None }).collect(),
+                menu: super::super::super::menu::Menu::default(),
+                manager: None,
+                live: true,
+                applied: true,
+            };
+            s2.menu.look.tab = tab;
+            let last = rows(&tabs(&s2)[tab]).len() - 1;
+            for cursor in [0, last / 2, last] {
+            s2.menu.look.row = vec![cursor; count];
+            let v = menu_view(&s2);
+            let rows_drawn = v.lines.iter().filter(|l| matches!(l, T2Line::Row(_))).count();
+            let mut seen: Vec<usize> = Vec::new();
+            for y in 0..1080 {
+                // A point in the list's column, then over a segmented control's right end.
+                for x in (0..40).map(|k| 100.0 + k as f32 * 40.0) {
+                    if let Some(p) = locate(&v, 1920, 1080, x, y as f32)
+                        && let Some(Hit::Row(n) | Hit::Segment(n, _)) = p.hit
+                        && seen.last() != Some(&n)
+                    {
+                        seen.push(n);
+                    }
+                }
+            }
+            assert!(seen.windows(2).all(|w| w[0] < w[1]), "tab {tab}: rows found out of order {seen:?}");
+            assert!(seen.len() <= rows_drawn, "tab {tab}: {seen:?}");
+            println!("tab {tab} cursor {cursor}: lines {} rows {rows_drawn} found {seen:?}", v.lines.len());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
 }

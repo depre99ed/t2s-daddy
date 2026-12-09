@@ -226,6 +226,7 @@
         "look.start.fg_backend.about": "Quién presenta y reparte los fotogramas generados por DLSS: el reparto propio de T2's Daddy o NVIDIA Streamline (tiempos de fotograma más estables). Streamline necesita sus DLL (sl.interposer.dll y sus complementos) en una carpeta streamline junto a T2sDaddy.exe o donde diga LARP_STREAMLINE_DIR. Se aplica en el próximo inicio.",
         "look.start.fg_backend.label": "Reparto de la generación de fotogramas",
         "look.start.fixed": "Fijado por el entorno o la línea de órdenes: aquí no se cambia.",
+        "look.panel_shown.confirm": "Intro o A muestra u oculta el panel; izquierda, derecha y la tecla por defecto no lo cambian.",
         "look.start.fixed_by": "Fijado por {0}: no se usa la elección del menú.",
         "look.start.graphics_preset.about": "Aplica un perfil gráfico reversible: escalado Ultra Performance y texturas dos niveles más bajas. No cambia la resolución, la generación de fotogramas, los presupuestos de memoria ni otros ajustes. Pulsa A para aplicar o restaurar los valores anteriores.",
         "look.start.graphics_preset.label": "Perfil de rendimiento",

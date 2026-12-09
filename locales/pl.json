@@ -224,6 +224,7 @@
         "look.start.fg_backend.about": "Co wyświetla klatki generowane przez DLSS i rozkłada je w czasie: własny mechanizm T2's Daddy albo NVIDIA Streamline (równiejsze czasy klatek). Streamline potrzebuje swoich bibliotek DLL (sl.interposer.dll i jego wtyczek) w folderze streamline obok T2sDaddy.exe lub w miejscu wskazanym przez LARP_STREAMLINE_DIR. Działa od następnego uruchomienia.",
         "look.start.fg_backend.label": "Wyświetlanie generowanych klatek",
         "look.start.fixed": "Ustawione przez środowisko lub wiersz poleceń: nie można tego zmienić tutaj.",
+        "look.panel_shown.confirm": "Enter lub A pokazuje albo ukrywa panel; lewo, prawo i klawisz domyślny go nie zmieniają.",
         "look.start.fixed_by": "Ustawione przez {0}: wybór z menu nie jest używany.",
         "look.start.graphics_preset.about": "Włącza odwracalny profil grafiki: skalowanie w trybie ultra wydajności i tekstury o dwa poziomy niżej. Nie zmienia rozdzielczości, generowania klatek, budżetów pamięci ani innych ustawień. Naciśnij A, aby zastosować profil lub przywrócić poprzednie wartości.",
         "look.start.graphics_preset.label": "Profil wydajności",

@@ -709,6 +709,12 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     s.menu.note = Some(t("look.place.reset.done").to_owned());
                 }
             }
+            Some(&Item::Start(i)) if super::extra::STARTS[i].key == "panel_shown" && act & CONFIRM == 0 => {
+                // The one row that hides the whole panel: only Enter, A or a click on it does.
+                // Left, right (a stick pushed aslant included) and the default key leave it as it
+                // is, so that a stray press on the first row of the tab cannot hide the panel.
+                s.menu.note = Some(t("look.panel_shown.confirm").to_owned());
+            }
             Some(&Item::Start(i)) => {
                 let n = super::extra::STARTS[i].values.len();
                 let now = super::extra::current(s, i);
@@ -776,6 +782,12 @@ pub(super) fn press_act(item: Item, button: super::pointer::Button) -> u32 {
         | Item::Profile(_)
         | Item::Bind(_)
         | Item::StripItem(_) => CONFIRM,
+        // The row that shows or hides the whole strip: a left click does, nothing else (a right
+        // click on a switch would flip it just the same, and hide it as well).
+        Item::Start(i) if super::extra::STARTS[i].key == "panel_shown" => match button {
+            Button::Left => CONFIRM,
+            Button::Right => 0,
+        },
         Item::SaveLast => 0,
         _ => match button {
             Button::Left => RIGHT,
@@ -1973,6 +1985,144 @@ mod tests {
         // A value that is not there is passed over.
         pointer_step(&mut s, Step::Segment(9, Button::Left));
         assert_eq!(text_name(&s), "small");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A state with nothing set, its file in a scratch folder.
+    fn scratch_state(name: &str) -> (State, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("larp-look-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        (s, dir)
+    }
+
+    /// The tests that read or set the strip's shown state take turns (it is one for the process).
+    static STRIP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// The rows of the F9 strip that place it, size it, colour it or choose its figures (all but
+    /// the one that shows it): whatever is pressed on them, the strip stays shown. Only these rows
+    /// are pressed (never the ones that start a program, open a dialog or write the export).
+    #[test]
+    fn changing_a_figure_a_colour_a_place_or_a_size_never_hides_the_strip() {
+        use super::super::pointer::{Button, Step};
+        use larp_gpu::overlay::perf::{Size, set_size, size};
+        let _turn = STRIP.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut s, dir) = scratch_state("keeps");
+        let all = tabs(&s);
+        let tab = all.iter().position(|t| t.name == "t2.tab.interface").expect("the interface tab");
+        let list = rows(&all[tab]);
+        let start = |key: &str| Item::Start(super::super::extra::start(key).unwrap());
+        let mut panel: Vec<Item> = vec![
+            start("panel_corner"),
+            start("panel_scale"),
+            Item::Offset(Axis::X),
+            Item::Offset(Axis::Y),
+            Item::PlaceReset,
+            Item::StripColour(Colour::Bg),
+            Item::StripColour(Colour::Text),
+            Item::StripOpacity,
+        ];
+        panel.extend(larp_gpu::overlay::panels::ITEMS.iter().map(|(i, _)| Item::StripItem(*i)));
+        let mut pressed = 0;
+        pointer_step(&mut s, Step::OpenTab(tab));
+        for item in panel {
+            let Some(r) = list.iter().position(|&i| i == item) else { continue };
+            for (act, coarse) in [(LEFT, false), (RIGHT, false), (CONFIRM, false), (RESET, false), (LEFT, true), (RIGHT, true)] {
+                set_size(Size::Small);
+                s.menu.coarse = coarse;
+                s.menu.look.row[tab] = r;
+                act_on(&mut s, act);
+                s.menu.look.choosing = None;
+                s.menu.look.ask_reset = false;
+                s.menu.typing = None;
+                assert_eq!(size(), Size::Small, "act {act} on {item:?} hid the strip");
+                pressed += 1;
+            }
+            for button in [Button::Left, Button::Right] {
+                set_size(Size::Small);
+                pointer_step(&mut s, Step::PickRow(r));
+                pointer_step(&mut s, Step::Press(button));
+                s.menu.look.choosing = None;
+                assert_eq!(size(), Size::Small, "a click ({button:?}) on {item:?} hid the strip");
+                for k in 0..3 {
+                    set_size(Size::Small);
+                    pointer_step(&mut s, Step::PickRow(r));
+                    pointer_step(&mut s, Step::Segment(k, button));
+                    s.menu.look.choosing = None;
+                    assert_eq!(size(), Size::Small, "segment {k} ({button:?}) of {item:?} hid the strip");
+                }
+            }
+        }
+        s.menu.coarse = false;
+        assert!(pressed > 100, "the rows of the strip were found ({pressed})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every figure taken away one by one leaves the last one, and the strip stays shown.
+    #[test]
+    fn the_last_figure_cannot_be_taken_away() {
+        use larp_gpu::overlay::perf::{Size, set_size, size};
+        let _turn = STRIP.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut s, dir) = scratch_state("last");
+        set_size(Size::Small);
+        for (item, _) in larp_gpu::overlay::panels::ITEMS {
+            let _ = strip::toggle(&mut s, item);
+        }
+        assert!(!strip::items().is_empty(), "a strip with no figure");
+        assert_eq!(size(), Size::Small);
+        strip::reset_items(&mut s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Left, right and the default key on the "panel shown" row leave the panel as it is (a stray
+    /// press on the tab's first row must not hide it); Enter and a click flip it, and nothing
+    /// else on the tab ever changes it.
+    #[test]
+    fn a_stray_press_on_the_shown_row_does_not_hide_the_strip() {
+        use larp_gpu::overlay::perf::{Size, set_size, size};
+        let _turn = STRIP.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("larp-look-shown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let all = tabs(&s);
+        let tab = all.iter().position(|t| t.name == "t2.tab.interface").expect("the interface tab");
+        let shown = Item::Start(super::super::extra::start("panel_shown").unwrap());
+        let row = rows(&all[tab]).iter().position(|&i| i == shown).expect("the shown row");
+        s.menu.look.tab = tab;
+        s.menu.look.row = vec![0; all.len()];
+        s.menu.look.row[tab] = row;
+        set_size(Size::Small);
+        for act in [LEFT, RIGHT, RESET, DOWN | RIGHT] {
+            set_size(Size::Small);
+            s.menu.look.row[tab] = row;
+            act_on(&mut s, act);
+            if act & DOWN == 0 {
+                assert_eq!(size(), Size::Small, "act {act}");
+            }
+        }
+        s.menu.look.row[tab] = row;
+        act_on(&mut s, CONFIRM);
+        assert_eq!(size(), Size::Off, "Enter hides it");
+        act_on(&mut s, CONFIRM);
+        assert_eq!(size(), Size::Small, "and shows it again");
+        assert_eq!(press_act(shown, super::super::pointer::Button::Left), CONFIRM);
+        assert_eq!(press_act(shown, super::super::pointer::Button::Right), 0, "a right click leaves it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

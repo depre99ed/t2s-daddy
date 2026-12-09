@@ -228,6 +228,7 @@
         "look.start.fg_backend.about": "Wer die von DLSS erzeugten Bilder ausgibt und taktet: der eigene Taktgeber von T2's Daddy oder NVIDIA Streamline (gleichmäßigere Bildzeiten). Streamline braucht seine DLLs (sl.interposer.dll und seine Plugins) in einem Ordner streamline neben T2sDaddy.exe oder dort, wohin LARP_STREAMLINE_DIR zeigt. Gilt ab dem nächsten Start.",
         "look.start.fg_backend.label": "Takt der Bildgenerierung",
         "look.start.fixed": "Durch Umgebung oder Befehlszeile festgelegt: hier nicht geändert.",
+        "look.panel_shown.confirm": "Eingabe oder A zeigt oder verbirgt das Panel; Links, Rechts und die Standardtaste ändern es nicht.",
         "look.start.fixed_by": "Durch {0} festgelegt: die Wahl im Menü wird nicht verwendet.",
         "look.start.graphics_preset.about": "Wendet ein umkehrbares Grafikprofil an: Upscaling-Modus Ultra Performance und Texturdetails zwei Stufen niedriger. Auflösung, Frame Generation, Speicherbudgets und andere Einstellungen bleiben unverändert. A wendet an oder stellt die vorherigen Werte wieder her.",
         "look.start.graphics_preset.label": "Leistungsprofil",

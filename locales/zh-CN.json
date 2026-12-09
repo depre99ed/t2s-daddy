@@ -228,6 +228,7 @@
         "look.start.fg_backend.about": "由谁呈现并控制 DLSS 生成帧的节奏：T2's Daddy 自带的节奏控制，或 NVIDIA Streamline（帧时间更稳定）。Streamline 需要其 DLL（sl.interposer.dll 及其插件）位于 T2sDaddy.exe 旁的 streamline 文件夹，或 LARP_STREAMLINE_DIR 指向的位置。下次启动时生效。",
         "look.start.fg_backend.label": "帧生成节奏",
         "look.start.fixed": "已由环境变量或命令行固定：此处不更改。",
+        "look.panel_shown.confirm": "按 Enter 或 A 显示或隐藏面板；左、右和默认键不会更改它。",
         "look.start.fixed_by": "已由 {0} 固定：不使用菜单中的选择。",
         "look.start.graphics_preset.about": "应用可撤销的图形性能预设：超高性能缩放，并将纹理细节降低两级。不会更改分辨率、帧生成、显存预算或其他设置。按 A 应用预设或恢复之前的数值。",
         "look.start.graphics_preset.label": "性能预设",
