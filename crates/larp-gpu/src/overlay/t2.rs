@@ -32,7 +32,7 @@ pub fn runner_name() -> String {
 }
 
 /// The runner's version as shown after its name: `LARP_RUNNER_VERSION`, else this build's
-/// ([`larp_core::PRODUCT_VERSION`], "1.2.3-t2.2").
+/// ([`larp_core::PRODUCT_VERSION`], "1.2.3-t2.3").
 pub fn runner_version() -> String {
     std::env::var("LARP_RUNNER_VERSION")
         .ok()
