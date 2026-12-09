@@ -41,6 +41,12 @@ pub mod save_assist;
 pub mod settings;
 pub mod vehicle;
 
+/// Whether the program must not start anything outside itself (Explorer, a browser, Spotify, a
+/// second copy of itself, the media keys): always in a test, and when `LARP_NO_SHELL` is set.
+pub(crate) fn no_shell() -> bool {
+    cfg!(test) || std::env::var_os("LARP_NO_SHELL").is_some()
+}
+
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
 pub use larp_gpu::bvh;

@@ -193,6 +193,9 @@ mod os {
                 return;
             }
             self.helper_started = true;
+            if crate::no_shell() {
+                return;
+            }
             let Ok(exe) = std::env::current_exe() else { return };
             let args = helper_args(std::process::id(), original);
             // Outside the runner's job when it may (a launcher that ends the whole tree would end

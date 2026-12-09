@@ -457,6 +457,10 @@ pub(super) fn toggle_performance_preset(s: &mut State) {
 /// variables `larp run` set from the menu's file are left out, so the new
 /// run reads that file again. False if the new run could not be started.
 pub(super) fn restart() -> bool {
+    if crate::no_shell() {
+        println!("settings       menu: restart not started (no external program allowed here)");
+        return false;
+    }
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
@@ -517,6 +521,10 @@ unsafe extern "system" {
 /// Runs `larp nv-profile --mb <mb>` as Administrator (Windows asks first)
 /// for larp.exe and the title's executable. True if it was started.
 pub(super) fn set_heap(mb: u32) -> bool {
+    if crate::no_shell() {
+        println!("settings       menu: shader heap {mb} MiB not asked (no external program allowed here)");
+        return false;
+    }
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut params = format!("nv-profile --mb {mb}");
     // `larp run <title exe> ...`: the title's executable by its name.

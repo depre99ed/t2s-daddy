@@ -587,7 +587,7 @@ pub(super) fn export(s: &State) -> String {
 fn show_in_explorer(file: &Path) {
     use std::os::windows::process::CommandExt;
     // Never from tests: a test that walks every menu row once opened thousands of windows.
-    if cfg!(test) || std::env::var_os("LARP_NO_SHELL").is_some() {
+    if crate::no_shell() {
         return;
     }
     let arg = format!("/select,\"{}\"", file.display());

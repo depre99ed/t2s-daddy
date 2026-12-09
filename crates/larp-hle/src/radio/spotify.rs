@@ -702,6 +702,10 @@ mod os {
                 tracing::info!("spotify radio: the app is open and has no media session yet: the play key starts it");
                 self.keys(VK_MEDIA_PLAY_PAUSE, true);
             } else if session.is_none() {
+                if crate::no_shell() {
+                    tracing::info!(uri, "spotify radio: the link is not opened (no external program allowed here)");
+                    return;
+                }
                 // SAFETY: plain strings; the shell opens the `spotify:` link with the app, shown
                 // minimised and not activated (the app may raise its own window anyway: handled below).
                 let r = unsafe {
@@ -808,6 +812,10 @@ mod os {
         /// The media keys, for when no session is found: they go to whichever app Windows
         /// gives the media focus, which may not be Spotify.
         fn keys(&mut self, vk: u16, play: bool) {
+            // (No key is sent to the system from a test.)
+            if crate::no_shell() {
+                return;
+            }
             let key = |flags| INPUT {
                 r#type: INPUT_KEYBOARD,
                 Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
