@@ -7,6 +7,14 @@ Unofficial PC runner, the default runner of T2 Launcher (formerly Leonida Launch
 - Panneau F9 à placer, à dimensionner et à personnaliser (infos, fond, couleurs) · F9 panel you can place, size and customise
 - Sauvegarde au combo LB + RB + croix bas (ou F11) et rappel après 15 min sans sauvegarde · save combo and reminder
 
+## Nouveautés de la 1.2.3-t2.5 · What's new in 1.2.3-t2.5
+
+- **Mode musique** : dans un véhicule, la radio du jeu est remplacée par l'appli Spotify de bureau (pilotée par les commandes multimédia de Windows) ou par les fichiers que vous mettez dans le dossier `musique` à côté de `bin\` (MP3, FLAC, OGG, WAV, M4A). Rien n'est téléchargé et **aucune musique n'est fournie**. Touche F3 / double appui bas de la croix pour l'activer, F2 / F1 pour changer de piste, titre affiché à chaque piste · **music mode**: in a vehicle the game's radio is replaced by the desktop Spotify app (driven through Windows' media controls) or by the files you put in the `musique` folder next to `bin\`. Nothing is downloaded and **no music is provided**.
+- Menu F10 refait, en 7 onglets, avec icônes, commutateurs et choix courts en segments, **utilisable à la souris** (clic gauche : valeur suivante, clic droit : précédente) · F10 menu redesigned in 7 tabs, usable with the mouse
+- Nouvel onglet Musique, onglet « Image » renommé « Graphismes », options du runner rangées par fonction, profil « Beau » · new Music tab, Image tab renamed Graphics, runner options grouped by purpose, a "Beautiful" profile
+- Compilation des pipelines en jeu : indicateur discret en bas à droite par défaut (`LARP_PIPELINE_PROGRESS=full` pour la carte avec barre, `off` pour rien) · pipeline compilation shown as a small indicator by default
+- Réglages détaillés : `docs/environment-variables.md` · settings listed in `docs/environment-variables.md`
+
 ## Nouveautés de la 1.2.3-t2.4 · What's new in 1.2.3-t2.4
 
 - Environ +2 images par seconde au banc : les fils de préparation des commandes passent en priorité plus haute, l'image reste identique · about +2 fps on the bench: the command-recording threads run at a higher priority, same picture
@@ -28,3 +36,9 @@ Les fichiers du jeu ne sont pas fournis · game files are not included.
 GPL v3 (fichier [LICENSE](LICENSE)). Basé sur LARP de LarpCity, sous la même licence · based on LarpCity's LARP, same licence.
 
 DLSS-NR (rendu neuronal) : intégration portée de [larp-frontier](https://github.com/cuddlyblanket/larp-frontier) de cuddlyblanket et contributeurs (GPL-3.0-or-later), `crates/larp-gpu/src/nr.rs` · ported from larp-frontier. Le modèle `nvngx_dlssnr.dll` de NVIDIA n'est pas dans ce dépôt · NVIDIA's model is not part of this repository.
+
+## Composants tiers · Third-party components
+
+- Icônes des onglets du menu F10 : [Material Symbols](https://fonts.google.com/icons) de Google, licence Apache 2.0 (texte dans `crates/larp-gpu/assets/icons/`) · F10 tab icons: Material Symbols by Google, Apache-2.0.
+- Lecture du dossier `musique` : crate [symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0, compatible GPL v3) et ses sous-crates `symphonia-*` (MPL-2.0). Autres dépendances ajoutées : `bitflags`, `bytemuck`, `core_detect`, `encoding_rs`, `extended`, `multiversion_no_op`, `scopeguard`, `simdutf8` (MIT, Apache 2.0, Zlib ou BSD-3-Clause, voir `Cargo.lock`) · music folder decoding by symphonia (MPL-2.0) and the other crates listed.
+- Le mode musique pilote l'appli Spotify de bureau installée par le joueur, ou lit les fichiers que le joueur met lui-même dans son dossier `musique` ; rien n'est téléchargé, aucune musique n'est fournie · the music mode drives the player's own desktop Spotify app, or plays files the player puts in the `musique` folder; nothing is downloaded, no music is provided.
