@@ -35,6 +35,7 @@
 //!   kind (13 to 61) starts and stops, and the words of a new group's header.
 
 mod drive;
+mod duck;
 mod fader;
 mod folder;
 mod presence;
@@ -231,11 +232,17 @@ pub(crate) struct Config {
     pub shuffle: bool,
     /// `LARP_RADIO_VOLUME` (or `LARP_SPOTIFY_VOLUME`): 0 to 100, the music's volume (70), as a fraction.
     pub volume: f32,
-    /// `LARP_RADIO_FOLLOW=0` turns the follow of the game's radio level off (on by default).
+    /// `LARP_RADIO_FOLLOW=0` turns the ducking of the music under the game's sounds off (on by
+    /// default; the old name is kept).
     pub follow: bool,
-    /// `LARP_RADIO_REFERENCE_DB`: forces the radio group's level at full radio; `None` (empty): learned
-    /// (`fader::Normal`, -19 to begin with).
+    /// `LARP_RADIO_REFERENCE_DB`: no longer used (the music does not follow the radio's level any more).
+    #[allow(dead_code)]
     pub reference_db: Option<f32>,
+    /// `LARP_RADIO_DUCK_DB`: the deepest duck of the music under the game's sounds, 0 to 12 dB (10).
+    pub duck_db: f32,
+    /// `LARP_RADIO_ENGINE_GROUP`: the mixer group that sounds while the engine runs (12); `None`
+    /// (`none`): the engine is taken as running whenever the player sits in a vehicle.
+    pub engine_group: Option<usize>,
     /// `LARP_RADIO_GROUP`: the mixer group of the game's radio (1).
     pub group: usize,
     /// `LARP_RADIO_PROBE=1`.
@@ -263,6 +270,9 @@ fn flag(raw: Option<&str>) -> bool {
 }
 
 const DEFAULT_VOLUME: f32 = 0.7;
+/// The mixer group the engine sounds in (the probe's logs: it starts 2 to 4 s after the player sits
+/// down, and sounds at -17 to -33 dB while the vehicle is in use).
+const DEFAULT_ENGINE_GROUP: usize = 12;
 const DEFAULT_GROUP: usize = 1;
 
 /// `musique` beside the runner.
@@ -336,6 +346,25 @@ impl Config {
                 },
             }
         };
+        let engine_group = match text("LARP_RADIO_ENGINE_GROUP") {
+            None => Some(DEFAULT_ENGINE_GROUP),
+            Some(v) if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("off") => None,
+            Some(v) => match v.parse::<usize>() {
+                Ok(n) if n < GROUPS => Some(n),
+                _ => {
+                    tracing::warn!(value = %v, "radio music: LARP_RADIO_ENGINE_GROUP is not a group from 0 to 63 or none; 12 is used");
+                    Some(DEFAULT_ENGINE_GROUP)
+                }
+            },
+        };
+        let duck_db = match text("LARP_RADIO_DUCK_DB").map(|v| v.parse::<f32>()) {
+            None => duck::DEPTH_DB,
+            Some(Ok(n)) if n.is_finite() => n.clamp(0.0, 12.0),
+            Some(_) => {
+                tracing::warn!("radio music: LARP_RADIO_DUCK_DB is not a number of dB from 0 to 12; 10 is used");
+                duck::DEPTH_DB
+            }
+        };
         let reference_db = match text("LARP_RADIO_REFERENCE_DB").map(|v| v.parse::<f32>()) {
             None => None,
             Some(Ok(n)) if n.is_finite() && (-40.0..=0.0).contains(&n) => Some(n),
@@ -356,6 +385,8 @@ impl Config {
             volume,
             follow: !text("LARP_RADIO_FOLLOW").is_some_and(|v| !flag(Some(&v))),
             reference_db,
+            engine_group,
+            duck_db,
             group,
             probe: flag(get("LARP_RADIO_PROBE").as_deref()),
             mode_key: key("LARP_RADIO_MODE_KEY", "F3"),
@@ -423,8 +454,18 @@ const SOUND: f32 = 0.0018;
 /// Whether the mixer's hook needs to read group `index` at all: the radio's group, or every group
 /// with the probe on (reading the others costs a pass over their buffers).
 pub(crate) fn group_wanted(index: usize) -> bool {
-    CONFIG.get().is_some_and(|c| c.probe || (c.enabled && index == c.group))
+    CONFIG.get().is_some_and(|c| {
+        c.probe
+            || (c.enabled
+                && (index == c.group
+                    || c.engine_group == Some(index)
+                    // The sidechain of the ducking: only while the mode is on.
+                    || (c.follow && MODE_ON.load(Ordering::Relaxed) && duck::sidechain_mask(c.group, c.engine_group) >> index & 1 != 0)))
+    })
 }
+
+/// The radio mode is on (the mixer reads the sidechain's groups only then).
+static MODE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// One group's frame, from the mixer's output step: `index` of `count`, and the loudest sample of
 /// its channels (before anything of ours). Returns the gain the group is to be heard at now
@@ -524,10 +565,14 @@ struct Core {
     mode: bool,
     presence: Presence,
     vehicle: Gate,
-    /// The radio group's level over the last 300 ms, and the follow target last handed over.
-    hold: fader::Hold,
-    normal: fader::Normal,
+    /// The ducking's memory and the share last handed over to the volume thread.
+    duck: duck::Duck,
     follow_sent: f32,
+    /// The sidechain's level and the duck of the last tick (dB), for the probe.
+    sidechain_db: f32,
+    duck_db: f32,
+    /// Whether the vehicle's engine runs (its mixer group sounds).
+    engine: duck::Engine,
     /// The music plays (the last order sent).
     playing: bool,
     last_tick: Option<Instant>,
@@ -558,9 +603,11 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> R {
         mode: config().start_on,
         presence: Presence::default(),
         vehicle: Gate::default(),
-        hold: fader::Hold::default(),
-        normal: fader::Normal::default(),
+        duck: duck::Duck::with_depth(config().duck_db),
         follow_sent: 1.0,
+        sidechain_db: -90.0,
+        duck_db: 0.0,
+        engine: duck::Engine::default(),
         playing: false,
         last_tick: None,
         pads: Default::default(),
@@ -623,14 +670,6 @@ fn music_status(mode: bool, in_car: bool, block: Option<&'static str>) -> String
     } else {
         format!("paused: {}", block.unwrap_or("waiting for the vehicle to settle"))
     }
-}
-
-/// The share of the music the game's radio group asks for. The group is followed only while it
-/// is active (it was above the radio's level in the last seconds, `Presence`): a radio turned
-/// off in the game leaves the group silent, and silence is not a duck. Not active: 1 (the
-/// music at its base volume). Active: never under [`fader::FOLLOW_FLOOR`] (-12 dB).
-fn follow_share(active: bool, held_peak: f32, reference_db: f32) -> f32 {
-    if active { fader::follow_target(held_peak, reference_db).max(fader::FOLLOW_FLOOR) } else { 1.0 }
 }
 
 /// The poll's share while the F10 menu is open: the buttons are the menu's.
@@ -872,7 +911,8 @@ pub(crate) fn probe_started(index: usize, peak: f32, words: &[u32]) {
     tracing::info!("radio probe: group g{index} starts at {:.0} dB; words {}", 20.0 * peak.max(1e-6).log10(), hex.join(" "));
 }
 
-fn probe_tick(core: &mut Core, now: Instant, window: &Window, status: &str, group: usize) {
+fn probe_tick(core: &mut Core, now: Instant, window: &Window, status: &str, c: &Config) {
+    let group = c.group;
     let w = &mut core.watch;
     // The radio-like groups that start and stop sounding.
     let mut sounding = 0u64;
@@ -900,6 +940,7 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, status: &str, grou
     if now.saturating_duration_since(since) >= Duration::from_secs(1) {
         let line = mixer_line(&w.second, COUNT.load(Ordering::Relaxed));
         let level = w.second[group].0;
+        let engine_peak = c.engine_group.map_or(0.0, |g| w.second[g].0);
         w.second = vec![(0.0, 0); GROUPS];
         w.second_since = Some(now);
         let text = line.unwrap_or_else(|| "all silent".to_owned());
@@ -912,6 +953,18 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, status: &str, grou
                 if core.presence.on() { "active (followed)" } else { "silent (ignored)" },
                 if core.mode { "on" } else { "off" },
                 100.0 * drive::current()
+            );
+            let engine = 20.0 * engine_peak.max(1e-6).log10();
+            tracing::info!(
+                "radio probe: engine {} (g{} {:.0} dB), sidechain {:.0} dB, usual {:.0} dB, duck {:.1} dB, music volume {:.0} % (base {:.0} %)",
+                if c.engine_group.is_none() { "assumed on (no group)" } else if core.engine.on() { "on" } else { "off" },
+                c.engine_group.unwrap_or(0),
+                engine,
+                core.sidechain_db,
+                core.duck.usual_db().unwrap_or(-90.0),
+                core.duck_db,
+                100.0 * drive::current(),
+                100.0 * c.volume
             );
         }
         core.watch.last_line = text;
@@ -957,7 +1010,7 @@ pub(crate) fn tick() {
     let block = vehicle_block();
     let vehicle = block.is_none();
     let window = take_window();
-    let (want, order, flip, follow, why) = with_core(|core| {
+    let (want, order, flip, follow, why, engine_flip) = with_core(|core| {
         if let Some((number, _)) = core.notice.filter(|(_, until)| now >= *until) {
             larp_gpu::overlay::t2::notice::hide(number);
             core.notice = None;
@@ -970,31 +1023,44 @@ pub(crate) fn tick() {
             core.presence.reset();
             None
         };
+        // The engine: its mixer group sounds. Without a group, a seat is enough.
+        let engine_flip = match c.engine_group {
+            Some(g) if in_car => core.engine.step(now, window.peak[g], window.frames[g]),
+            Some(_) => {
+                core.engine.reset();
+                None
+            }
+            None => None,
+        };
+        let engine_on = c.engine_group.is_none() || core.engine.on();
+        MODE_ON.store(core.mode, Ordering::Relaxed);
         // The game's radio is faded out in its group while the mode is on, in or out of a vehicle.
         MUTE.store(if core.mode { 1u64 << c.group } else { 0 }, Ordering::Relaxed);
         // The mode replaces the game's radio: the music plays in a vehicle in play whether that
         // radio is on or off.
-        let want = core.mode && in_car;
+        let want = core.mode && in_car && engine_on;
+        let block = block.or(if in_car && !engine_on { Some("engine off") } else { None });
         if !core.mode {
             core.last_block = "mode off";
         } else if !want && let Some(b) = block {
             core.last_block = b;
         }
         if c.probe {
-            probe_tick(core, now, &window, &music_status(core.mode, in_car, block), c.group);
+            probe_tick(core, now, &window, &music_status(core.mode, in_car && engine_on, block), c);
         }
         let order = (want != core.playing).then_some(want);
         core.playing = want;
-        // The music follows the game's radio group: its level over the last 300 ms against the
-        // reference of full radio, handed over only when it has moved enough.
+        // The ducking: the music goes down under the game's own sounds (voices, road noise: the
+        // sidechain, `duck.rs`), by up to 10 dB, and is at its base volume when the music does
+        // not play, nothing is heard, or the sidechain is back to its usual level.
         let follow = if c.follow {
-            let peak = if window.frames[c.group] >= 2 { window.peak[c.group] } else { 0.0 };
-            // The radio's normal level: forced, or learned in a vehicle with the radio on; the
-            // music falls from a little under it.
-            let normal = core.normal.step(peak, in_car && core.presence.on());
-            let reference = c.reference_db.unwrap_or(normal - fader::KNEE_DB);
-            let held = core.hold.step(peak);
-            let target = follow_share(core.presence.on(), held, reference);
+            let level = duck::level_db(&window, duck::sidechain_mask(c.group, c.engine_group));
+            core.sidechain_db = level;
+            core.duck_db = if want { core.duck.step(TICK.as_secs_f32(), level) } else {
+                core.duck.reset();
+                0.0
+            };
+            let target = duck::share(core.duck_db);
             fader::worth_sending(core.follow_sent, target).then(|| {
                 core.follow_sent = target;
                 target
@@ -1007,10 +1073,13 @@ pub(crate) fn tick() {
             "mode off" => "mode on",
             _ => "enter vehicle",
         };
-        (want, order, flip, follow, why)
+        (want, order, flip, follow, why, engine_flip)
     });
     if let Some(target) = follow {
         drive::set_follow(target);
+    }
+    if let Some(on) = engine_flip {
+        tracing::info!("radio music: the engine {} (mixer group {:?})", if on { "runs" } else { "is off" }, c.engine_group);
     }
     if let Some(on) = flip {
         tracing::info!("radio music: the game's radio is {} (mixer group {})", if on { "on" } else { "off" }, c.group);
@@ -1354,60 +1423,40 @@ mod tests {
         assert_eq!(note_group(99, 64, 0.5), 1.0);
     }
 
-    /// One tick of the follow, as `tick` runs it: the group's level in, the music's share out.
-    fn follow_run(p: &mut Presence, hold: &mut fader::Hold, t0: Instant, from_ms: u64, to_ms: u64, peak: f32) -> Vec<f32> {
-        let mut shares = Vec::new();
-        let mut t = from_ms;
-        while t < to_ms {
-            p.step(t0 + Duration::from_millis(t), peak, 9);
-            shares.push(follow_share(p.on(), hold.step(peak), fader::REFERENCE_DB - fader::KNEE_DB));
-            t += 50;
-        }
-        shares
-    }
-
     #[test]
-    fn the_game_radio_off_on_entering_does_not_stop_the_music() {
-        // The log of 18:42: g1 at -50 / -63 dB in the vehicle, the radio off.
-        let (mut p, mut hold, t0) = (Presence::default(), fader::Hold::default(), Instant::now());
-        let shares = follow_run(&mut p, &mut hold, t0, 0, 30_000, 0.0007);
-        assert!(!p.on());
-        assert!(shares.iter().all(|s| *s == 1.0), "the music stays at its base volume");
-        assert_eq!(fader::volume(fader::base_from_setting(0.7), 1.0, shares[0]), 0.7, "final volume = base");
-        // The mode on and in a vehicle in play: it plays, whatever the radio does.
+    fn the_music_waits_for_the_engine_and_plays_with_the_game_radio_off() {
+        // In a vehicle in play, the engine not running: paused, and the probe says why.
+        assert_eq!(music_status(true, false, Some("engine off")), "paused: engine off");
+        // The engine runs, whatever the game's radio does (its group is not asked).
         assert_eq!(music_status(true, true, None), "playing");
-        assert_eq!(music_status(true, false, Some("menu")), "paused: menu");
-        assert_eq!(music_status(true, false, Some("out of vehicle")), "paused: out of vehicle");
         assert_eq!(music_status(false, true, None), "paused: mode off");
+        assert_eq!(music_status(true, false, Some("menu")), "paused: menu");
+        assert_eq!(music_status(true, false, Some("game in background")), "paused: game in background");
     }
 
     #[test]
-    fn a_dialogue_over_an_active_radio_lowers_the_music_and_never_pauses_it() {
-        let (mut p, mut hold, t0) = (Presence::default(), fader::Hold::default(), Instant::now());
-        let up = follow_run(&mut p, &mut hold, t0, 0, 3000, 0.1);
-        assert!(p.on());
-        assert_eq!(*up.last().unwrap(), 1.0);
-        // A dialogue's fall of 8 s, under the 10 s that make a radio off.
-        let down = follow_run(&mut p, &mut hold, t0, 3000, 11_000, 0.0006);
-        assert!(p.on());
-        // Lowered, by 12 dB at most under the base volume.
-        let last = *down.last().unwrap();
-        assert!(last < 0.3 && last >= fader::FOLLOW_FLOOR, "{last}");
-        let v = fader::volume(fader::base_from_setting(0.7), 1.0, last);
-        assert!(v >= 0.7 * 0.251 - 1e-4 && v < 0.7, "{v}");
-        assert_eq!(music_status(true, true, None), "playing");
-        // And it comes back with the radio.
-        let back = follow_run(&mut p, &mut hold, t0, 11_000, 12_000, 0.1);
-        assert_eq!(*back.last().unwrap(), 1.0);
+    fn the_engine_group_is_read_by_default_and_can_be_left_out() {
+        assert_eq!(Config::read(env(&[])).engine_group, Some(12));
+        assert_eq!(Config::read(env(&[("LARP_RADIO_ENGINE_GROUP", "none")])).engine_group, None);
+        assert_eq!(Config::read(env(&[("LARP_RADIO_ENGINE_GROUP", "9")])).engine_group, Some(9));
+        assert_eq!(Config::read(env(&[("LARP_RADIO_ENGINE_GROUP", "99")])).engine_group, Some(12));
     }
 
     #[test]
-    fn a_radio_silent_for_long_is_no_longer_followed() {
-        let (mut p, mut hold, t0) = (Presence::default(), fader::Hold::default(), Instant::now());
-        follow_run(&mut p, &mut hold, t0, 0, 3000, 0.1);
-        let shares = follow_run(&mut p, &mut hold, t0, 3000, 20_000, 0.0006);
-        assert!(!p.on());
-        assert!(shares.iter().any(|s| *s < 0.3), "followed down first");
-        assert_eq!(*shares.last().unwrap(), 1.0, "then back at the base volume");
+    fn the_volume_under_a_voice_is_the_base_minus_ten_db_and_never_under_minus_twelve() {
+        let base = fader::base_from_setting(0.7);
+        // The game's radio off, the ambience steady: the volume is the base.
+        let mut d = duck::Duck::default();
+        for _ in 0..400 {
+            assert_eq!(d.step(0.05, -50.0), 0.0);
+        }
+        assert_eq!(fader::volume(base, 1.0, duck::share(0.0)), base);
+        // A voice: down by 10 dB, above the -12 dB floor.
+        let deepest = (0..100).map(|_| d.step(0.05, -20.0)).fold(0.0, f32::max);
+        let v = fader::volume(base, 1.0, duck::share(deepest));
+        assert!(v >= base * fader::FOLLOW_FLOOR && (v / base - 0.316).abs() < 0.02, "{v}");
+        // It is over: the base volume again.
+        let after = (0..40).map(|_| d.step(0.05, -50.0)).last().unwrap();
+        assert_eq!(fader::volume(base, 1.0, duck::share(after)), base);
     }
 }
