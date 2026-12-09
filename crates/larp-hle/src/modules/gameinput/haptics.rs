@@ -307,6 +307,12 @@ unsafe fn radio_step(base: usize, group: usize) {
                 }
             }
         }
+        // The folder's music joins the radio's group here: after the peak is taken (the radio's
+        // tracker sees the game's sound, not ours) and after the game's radio is cut, so what
+        // follows (sends, master, rendering) carries it as it carried the radio.
+        if crate::radio::mixes_music(index) {
+            crate::radio::mix_music(buffers, channels, FRAME);
+        }
         if crate::radio::started(index, peak) {
             // The header and the fields around the sends, as they are when the group starts.
             let word = |at: usize| std::ptr::read_volatile((group + at) as *const u32);

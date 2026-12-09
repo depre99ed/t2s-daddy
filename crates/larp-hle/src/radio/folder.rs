@@ -1,8 +1,10 @@
 //! The player's own music folder (`LARP_MUSIC_DIR`), for those who have no Spotify: the audio
 //! files in it (MP3, FLAC, OGG Vorbis, WAV, M4A / AAC / ALAC) are decoded by symphonia (pure
-//! Rust, MPL-2.0) on a thread of ours and played through the default output of Windows (WASAPI,
-//! shared mode) as any program's sound. The gain is ours (fades, volume, the follow of the game's radio are applied to
-//! the samples), nothing is fetched from anywhere: only the files the player put in the folder.
+//! Rust, MPL-2.0) on a thread of ours. By default (`LARP_RADIO_MUSIC_INGAME`) the samples, resampled
+//! to the game's mixer rate, go into a ring the mixer's thread adds to the radio's group
+//! (`ingame.rs`); with `LARP_RADIO_MUSIC_INGAME=0` they are played through the default output of
+//! Windows (WASAPI, shared mode) as any program's sound. The gain is ours (fades, volume, the follow
+//! of the game's radio), nothing is fetched from anywhere: only the files the player put in the folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -158,6 +160,38 @@ pub(crate) fn lerp(a: [f32; 2], b: [f32; 2], frac: f32) -> [f32; 2] {
     [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac]
 }
 
+/// Linear resampling of a stereo stream of unknown length: the frames come from `more`, which
+/// pushes what it decodes at the back of the queue and says `false` at the end of the stream.
+#[derive(Debug, Default)]
+pub(crate) struct Resampler {
+    queue: std::collections::VecDeque<[f32; 2]>,
+    frac: f32,
+}
+
+impl Resampler {
+    /// Fills `out` with frames at `step` source frames per output frame (`source rate / output
+    /// rate`); the number made (less than `out.len()` only when the stream has ended).
+    pub(crate) fn pull(&mut self, step: f32, out: &mut [[f32; 2]], mut more: impl FnMut(&mut std::collections::VecDeque<[f32; 2]>) -> bool) -> usize {
+        for (n, slot) in out.iter_mut().enumerate() {
+            while self.queue.len() < 2 {
+                if !more(&mut self.queue) {
+                    break;
+                }
+            }
+            if self.queue.len() < 2 {
+                return n;
+            }
+            *slot = lerp(self.queue[0], self.queue[1], self.frac);
+            self.frac += step;
+            while self.frac >= 1.0 && self.queue.len() > 1 {
+                self.frac -= 1.0;
+                self.queue.pop_front();
+            }
+        }
+        out.len()
+    }
+}
+
 /// What the thread is asked.
 enum Cmd {
     Play,
@@ -183,11 +217,17 @@ pub(crate) struct Player {
 
 impl Player {
     /// Starts the thread on `files`, paused.
-    pub(crate) fn start(files: Vec<PathBuf>, shuffle: bool) -> Player {
+    /// `in_game`: the samples go to the game's mixer (`ingame.rs`) instead of the system's output.
+    pub(crate) fn start(files: Vec<PathBuf>, shuffle: bool, in_game: bool) -> Player {
         let (tx, rx) = channel();
         let (done_tx, done) = channel();
         let gain = Arc::new(AtomicU32::new(0f32.to_bits()));
         let g = Arc::clone(&gain);
+        let ring = in_game.then(|| {
+            let ring = Arc::new(super::ingame::Ring::new(Arc::clone(&gain)));
+            super::ingame::install(Arc::clone(&ring));
+            ring
+        });
         let now = Arc::new(std::sync::Mutex::new(None));
         let name = Arc::clone(&now);
         let played = Arc::new(AtomicU64::new(0));
@@ -197,9 +237,9 @@ impl Player {
             larp_tracy::thread_name("music radio");
             crate::modules::placement::background_thread();
             #[cfg(windows)]
-            os::run(files, OrderSpec { shuffle, seed }, rx, g, counter, name);
+            os::run(files, OrderSpec { shuffle, seed }, rx, g, counter, name, ring);
             #[cfg(not(windows))]
-            let _ = (files, shuffle, seed, rx, g, counter, name);
+            let _ = (files, shuffle, seed, rx, g, counter, name, ring);
             let _ = done_tx.send(());
         });
         if let Err(e) = spawned {
@@ -287,7 +327,8 @@ mod os {
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
     use windows::core::GUID;
 
-    use super::{Cmd, Order, OrderSpec, Receiver, RecvTimeoutError, lerp, to_stereo};
+    use super::{Cmd, Order, OrderSpec, Receiver, RecvTimeoutError, Resampler, to_stereo};
+    use crate::radio::ingame::{self, Ring};
 
     const BUFFER_HNS: i64 = 2_000_000;
     const FLOAT_TAG: u16 = 3;
@@ -299,8 +340,7 @@ mod os {
         decoder: Box<dyn Decoder>,
         track_id: u32,
         rate: f32,
-        queue: VecDeque<[f32; 2]>,
-        frac: f32,
+        resampler: Resampler,
         buf: Option<SampleBuffer<f32>>,
         ended: bool,
         /// "Artist — Title" from the file's tags, else the file's name.
@@ -345,11 +385,11 @@ mod os {
             let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or("no audio track")?;
             let decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
             let (track_id, rate) = (track.id, track.codec_params.sample_rate.unwrap_or(44_100) as f32);
-            Ok(Track { format, decoder, track_id, rate, queue: VecDeque::new(), frac: 0.0, buf: None, ended: false, name })
+            Ok(Track { format, decoder, track_id, rate, resampler: Resampler::default(), buf: None, ended: false, name })
         }
 
         /// Decodes one more packet into the queue; `false` at the end of the file.
-        fn decode_more(&mut self) -> bool {
+        fn decode_more(&mut self, queue: &mut VecDeque<[f32; 2]>) -> bool {
             loop {
                 let packet = match self.format.next_packet() {
                     Ok(p) => p,
@@ -371,7 +411,7 @@ mod os {
                         }
                         let buf = self.buf.as_mut().unwrap();
                         buf.copy_interleaved_ref(decoded);
-                        to_stereo(buf.samples(), spec.channels.count(), &mut self.queue);
+                        to_stereo(buf.samples(), spec.channels.count(), queue);
                         return true;
                     }
                     // A bad packet is skipped.
@@ -388,23 +428,11 @@ mod os {
         /// at the end of the file).
         fn pull(&mut self, out: &mut [[f32; 2]], device_rate: f32) -> usize {
             let step = self.rate / device_rate;
-            for (n, slot) in out.iter_mut().enumerate() {
-                while self.queue.len() < 2 && !self.ended {
-                    if !self.decode_more() {
-                        break;
-                    }
-                }
-                if self.queue.len() < 2 {
-                    return n;
-                }
-                *slot = lerp(self.queue[0], self.queue[1], self.frac);
-                self.frac += step;
-                while self.frac >= 1.0 && self.queue.len() > 1 {
-                    self.frac -= 1.0;
-                    self.queue.pop_front();
-                }
-            }
-            out.len()
+            let mut resampler = std::mem::take(&mut self.resampler);
+            // The rate is the packet's, read as it is decoded: the step follows it from the next call.
+            let made = resampler.pull(step, out, |queue| !self.ended && self.decode_more(queue));
+            self.resampler = resampler;
+            made
         }
     }
 
@@ -415,11 +443,122 @@ mod os {
         gain: Arc<AtomicU32>,
         played: Arc<AtomicU64>,
         name: Arc<std::sync::Mutex<Option<String>>>,
+        ring: Option<Arc<Ring>>,
     ) {
+        if let Some(ring) = ring {
+            // The game's mixer plays it: no output of ours is opened.
+            play_in_game(files, spec, rx, played, name, &ring);
+            return;
+        }
         // SAFETY: a thread of ours, once; the COM calls below follow the haptics player's pattern.
         let result = unsafe { play(files, spec, rx, gain, played, name) };
         if let Err(e) = result {
             tracing::warn!(error = %e, "music radio: the output could not be used; no music");
+        }
+    }
+
+    /// One command of the thread; `true` for a stop. `drop_queued` is told when what is already
+    /// decoded must not be heard (a pause, a skip).
+    fn apply(c: Cmd, order: &mut Order, track: &mut Option<Track>, paused: &mut bool, drop_queued: &mut bool) -> bool {
+        match c {
+            Cmd::Stop => return true,
+            Cmd::Play => *paused = false,
+            Cmd::Pause => {
+                *paused = true;
+                *drop_queued = true;
+            }
+            Cmd::Next => {
+                order.next();
+                *track = None;
+                *drop_queued = true;
+            }
+            Cmd::Previous => {
+                order.previous();
+                *track = None;
+                *drop_queued = true;
+            }
+        }
+        false
+    }
+
+    /// Opens the file the order points at (skipping those that cannot be opened); `None` when
+    /// none can.
+    fn open_current(files: &[std::path::PathBuf], order: &mut Order, name: &std::sync::Mutex<Option<String>>) -> Option<Track> {
+        let mut tries = 0;
+        while tries < files.len() {
+            let index = order.current()?;
+            match Track::open(&files[index]) {
+                Ok(t) => {
+                    tracing::info!(track = index + 1, of = files.len(), "music radio: playing");
+                    *name.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = t.name.clone();
+                    return Some(t);
+                }
+                Err(e) => {
+                    tracing::warn!(track = index + 1, %e, "music radio: a file could not be opened, skipped");
+                    order.next();
+                    tries += 1;
+                }
+            }
+        }
+        None
+    }
+
+    /// The player for the game's mixer: decodes and resamples to its rate ahead of the mixer
+    /// (150 ms of frames queued in the ring), which reads the ring and applies the gain.
+    fn play_in_game(
+        files: Vec<std::path::PathBuf>,
+        spec: OrderSpec,
+        rx: Receiver<Cmd>,
+        played: Arc<AtomicU64>,
+        name: Arc<std::sync::Mutex<Option<String>>>,
+        ring: &Ring,
+    ) {
+        tracing::info!(files = files.len(), "music radio: playing in the game's mixer");
+        let mut order = Order::new(files.len(), spec.shuffle, spec.seed);
+        let mut track: Option<Track> = None;
+        let mut paused = true;
+        let mut frames = vec![[0f32; 2]; 2048];
+        loop {
+            let wait = if paused || track.is_none() { Duration::from_millis(30) } else { Duration::from_millis(15) };
+            let mut cmd = match rx.recv_timeout(wait) {
+                Ok(c) => Some(c),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => Some(Cmd::Stop),
+            };
+            let mut drop_queued = false;
+            while let Some(c) = cmd.take() {
+                if apply(c, &mut order, &mut track, &mut paused, &mut drop_queued) {
+                    ring.flush();
+                    return;
+                }
+                cmd = rx.try_recv().ok();
+            }
+            if drop_queued {
+                ring.flush();
+            }
+            if paused || files.is_empty() {
+                continue;
+            }
+            if track.is_none() {
+                track = open_current(&files, &mut order, &name);
+            }
+            let Some(current) = track.as_mut() else {
+                // Nothing can be played: wait for a command.
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            };
+            let room = ingame::AHEAD.saturating_sub(ring.queued()).min(frames.len());
+            if room < 256 {
+                continue;
+            }
+            let got = current.pull(&mut frames[..room], ingame::MIXER_RATE);
+            if got < room {
+                // The file ended: the next one carries on in the following round.
+                order.next();
+                track = None;
+            }
+            let pushed = ring.push(&frames[..got]);
+            played.fetch_add(pushed as u64, Ordering::Relaxed);
         }
     }
 
@@ -471,22 +610,12 @@ mod os {
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => Some(Cmd::Stop),
                 };
+                // The output's own buffer keeps what it holds: only the in-game ring is cut short.
+                let mut drop_queued = false;
                 while let Some(c) = cmd.take() {
-                    match c {
-                        Cmd::Stop => {
-                            let _ = client.Stop();
-                            return Ok(());
-                        }
-                        Cmd::Play => paused = false,
-                        Cmd::Pause => paused = true,
-                        Cmd::Next => {
-                            order.next();
-                            track = None;
-                        }
-                        Cmd::Previous => {
-                            order.previous();
-                            track = None;
-                        }
+                    if apply(c, &mut order, &mut track, &mut paused, &mut drop_queued) {
+                        let _ = client.Stop();
+                        return Ok(());
                     }
                     cmd = rx.try_recv().ok();
                 }
@@ -494,21 +623,8 @@ mod os {
                     continue;
                 }
                 // The file to play.
-                let mut tries = 0;
-                while track.is_none() && tries < files.len() {
-                    let Some(index) = order.current() else { break };
-                    match Track::open(&files[index]) {
-                        Ok(t) => {
-                            tracing::info!(track = index + 1, of = files.len(), "music radio: playing");
-                            *name.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = t.name.clone();
-                            track = Some(t);
-                        }
-                        Err(e) => {
-                            tracing::warn!(track = index + 1, %e, "music radio: a file could not be opened, skipped");
-                            order.next();
-                            tries += 1;
-                        }
-                    }
+                if track.is_none() {
+                    track = open_current(&files, &mut order, &name);
                 }
                 let Some(current) = track.as_mut() else {
                     // Nothing can be played: wait for a command.
@@ -621,6 +737,68 @@ mod tests {
         assert_eq!(lerp([0.0, 1.0], [1.0, 0.0], 0.25), [0.25, 0.75]);
     }
 
+    /// A source of `total` stereo frames that rise by 0.001 each, given 100 at a time.
+    fn ramp_source(total: usize) -> impl FnMut(&mut std::collections::VecDeque<[f32; 2]>) -> bool {
+        let mut next = 0usize;
+        move |q| {
+            if next >= total {
+                return false;
+            }
+            for _ in 0..100.min(total - next) {
+                q.push_back([next as f32 * 0.001, -(next as f32) * 0.001]);
+                next += 1;
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn the_same_rate_gives_the_same_frames() {
+        let mut r = Resampler::default();
+        let mut out = vec![[0.0f32; 2]; 50];
+        assert_eq!(r.pull(1.0, &mut out, ramp_source(1000)), 50);
+        for (i, f) in out.iter().enumerate() {
+            assert!((f[0] - i as f32 * 0.001).abs() < 1e-6 && (f[1] + i as f32 * 0.001).abs() < 1e-6, "{i}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn a_rate_of_44100_is_brought_to_48000_without_changing_the_signal() {
+        // A ramp stays a ramp under linear resampling: output frame n is at 44100/48000 * n.
+        let step = 44_100.0 / 48_000.0;
+        let mut r = Resampler::default();
+        let mut more = ramp_source(5000);
+        let mut out = vec![[0.0f32; 2]; 480];
+        assert_eq!(r.pull(step, &mut out, &mut more), 480);
+        for (n, f) in out.iter().enumerate() {
+            let want = n as f32 * step * 0.001;
+            assert!((f[0] - want).abs() < 1e-4, "{n}: {} vs {want}", f[0]);
+        }
+        // The next call carries on where this one stopped (no gap, no repeat).
+        let mut next = vec![[0.0f32; 2]; 10];
+        r.pull(step, &mut next, &mut more);
+        let want = 480.0 * step * 0.001;
+        assert!((next[0][0] - want).abs() < 1e-4, "{} vs {want}", next[0][0]);
+    }
+
+    #[test]
+    fn a_stream_that_ends_gives_what_it_had_and_a_count_below_the_request() {
+        let mut r = Resampler::default();
+        let mut out = vec![[0.0f32; 2]; 400];
+        // 48 kHz material resampled to 24 kHz-like step 2: 300 source frames give about 150.
+        let made = r.pull(2.0, &mut out, ramp_source(300));
+        assert!((148..=150).contains(&made), "{made}");
+        assert_eq!(r.pull(2.0, &mut out, ramp_source(0)), 0, "nothing more once it has ended");
+    }
+
+    #[test]
+    fn a_rate_of_96000_is_brought_down_to_48000() {
+        let mut r = Resampler::default();
+        let mut out = vec![[0.0f32; 2]; 100];
+        assert_eq!(r.pull(2.0, &mut out, ramp_source(1000)), 100);
+        assert!((out[10][0] - 0.020).abs() < 1e-5, "{}", out[10][0]);
+    }
+
     /// Plays a two-second tone (a WAV the test writes) on the real output at a very low gain, to
     /// see that decoding, resampling and the output work, and that a pause stops the output. By
     /// hand: `cargo test -p larp-hle plays_a_wav -- --ignored --nocapture` (it is faintly heard).
@@ -650,7 +828,7 @@ mod tests {
         std::fs::write(dir.join("tone.wav"), &wav).unwrap();
         let files = scan(&dir);
         assert_eq!(files.len(), 1);
-        let player = Player::start(files, false);
+        let player = Player::start(files, false, false);
         player.set_gain(0.03);
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(player.frames_played(), 0, "paused until told to play");

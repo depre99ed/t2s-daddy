@@ -144,6 +144,8 @@ pub(crate) struct Settings {
     pub shuffle: bool,
     /// `LARP_RADIO_TITLE`: the track's name is shown when it changes.
     pub title: bool,
+    /// `LARP_RADIO_MUSIC_INGAME`: the folder's music is mixed into the game's radio group.
+    pub ingame: bool,
 }
 
 /// What the radio asks of the player.
@@ -406,7 +408,7 @@ mod backends {
                     tracing::warn!(dir = %self.settings.music_dir.display(), "music radio: no music files in the folder (mp3, flac, ogg, wav, m4a)");
                 } else {
                     tracing::info!(dir = %self.settings.music_dir.display(), files = files.len(), "music radio: folder read");
-                    self.folder = Some(folder::Player::start(files, self.settings.shuffle));
+                    self.folder = Some(folder::Player::start(files, self.settings.shuffle, self.settings.ingame));
                 }
             }
             self.folder.as_ref()

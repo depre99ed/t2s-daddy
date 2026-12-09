@@ -14,6 +14,12 @@
 //!   No bumper is ever used: in a vehicle they are the weapon wheel and the shot. The defaults
 //!   come from third-party guides of the controls and are to be confirmed in play. A gesture is
 //!   `<button>-<single|double|long>` or `none`; the title still gets every button as it is.
+//! - **The folder's music plays inside the game** (`LARP_RADIO_MUSIC_INGAME`, on by default, folder
+//!   source only): the player's thread decodes and resamples to the mixer's rate into a lock-free
+//!   ring (`ingame.rs`) and the mixer's hook adds one frame of it to the radio's group, after the
+//!   game's radio has been cut there, so the sound goes through the rest of the game's chain
+//!   (sends, master, final rendering). `0`: the music plays on an output of its own, as before.
+//!   Spotify's sound is never captured: it stays in its app, driven as before.
 //! - **The volume is constant in a vehicle** (base volume times the fades of 1.2 s in and 0.5 s
 //!   out). `LARP_RADIO_FOLLOW=1` (off by default) ducks the music under the game's own sounds
 //!   (`duck.rs`). The game's radio (mixer group 1) is cut whenever the mode is on.
@@ -36,6 +42,7 @@ mod drive;
 mod duck;
 mod fader;
 mod folder;
+mod ingame;
 mod presence;
 mod reconcile;
 mod spotify;
@@ -247,6 +254,9 @@ pub(crate) struct Config {
     pub engine_group: Option<usize>,
     /// `LARP_RADIO_GROUP`: the mixer group of the game's radio (1).
     pub group: usize,
+    /// `LARP_RADIO_MUSIC_INGAME`: the folder's music is mixed into the game's radio group (on by
+    /// default; `0`: an output of its own).
+    pub ingame: bool,
     /// `LARP_RADIO_PROBE=1`.
     pub probe: bool,
     /// `LARP_RADIO_MODE_KEY` (F3), `LARP_RADIO_NEXT_KEY` (F2), `LARP_RADIO_PREV_KEY` (F1):
@@ -414,6 +424,7 @@ impl Config {
             engine_group,
             duck_db,
             group,
+            ingame: !text("LARP_RADIO_MUSIC_INGAME").is_some_and(|v| !flag(Some(&v))),
             probe: flag(get("LARP_RADIO_PROBE").as_deref()),
             mode_key: key("LARP_RADIO_MODE_KEY", "F3"),
             next_key: key("LARP_RADIO_NEXT_KEY", "F2"),
@@ -445,6 +456,23 @@ pub(crate) fn wants_vehicle_state() -> bool {
 /// Whether the radio mode is on in the settings.
 pub(crate) fn spotify_on() -> bool {
     CONFIG.get().is_some_and(|c| c.enabled)
+}
+
+/// Whether the folder's music is mixed into group `index` (the radio's) by the mixer's hook.
+pub(crate) fn mixes_music(index: usize) -> bool {
+    CONFIG.get().is_some_and(|c| c.enabled && c.ingame && index == c.group)
+}
+
+/// From the mixer's output step, in the radio's group once the game's radio has been faded: adds
+/// a frame of the folder's music to its first two channels. Nothing when the folder's player is
+/// not running in the game. Takes no lock, allocates nothing.
+///
+/// # Safety
+/// `buffers` points at `channels` channel pointers of a mixer group, each null or holding `frame`
+/// floats, valid during the group's output step.
+pub(crate) unsafe fn mix_music(buffers: *const *mut f32, channels: usize, frame: usize) {
+    // SAFETY: the caller's.
+    unsafe { ingame::mix_into_group(buffers, channels, frame, probing()) }
 }
 
 /// Whether the mixer's hook has anything to do (it measures every group, and fades the radio's).
@@ -1001,6 +1029,9 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, status: &str, c: &
                 100.0 * drive::current()
             );
             let engine = 20.0 * engine_peak.max(1e-6).log10();
+            if let Some(line) = ingame::probe_line() {
+                tracing::info!("{line}");
+            }
             tracing::info!(
                 "radio probe: engine {} (g{} {:.0} dB), sidechain {:.0} dB, usual {:.0} dB, duck {:.1} dB, music volume {:.0} % (base {:.0} %)",
                 if c.engine_group.is_none() { "assumed on (no group)" } else if core.engine.on() { "on" } else { "off" },
@@ -1148,12 +1179,13 @@ pub fn install() {
         return;
     }
     if c.enabled {
-        spotify::start(Settings { volume: c.volume, kind: c.kind, music_dir: c.music_dir.clone(), shuffle: c.shuffle, title: c.title });
+        spotify::start(Settings { volume: c.volume, kind: c.kind, music_dir: c.music_dir.clone(), shuffle: c.shuffle, title: c.title, ingame: c.ingame });
         tracing::info!(
             source = ?c.kind,
             playlist = %c.source.uri(),
             music_dir = %c.music_dir.display(),
             shuffle = c.shuffle,
+            ingame = c.ingame,
             volume = c.volume,
             group = c.group,
             follow = c.follow,
@@ -1206,6 +1238,7 @@ mod tests {
         assert!(!c.enabled && !c.probe && !c.shuffle);
         assert!(c.start_on, "the mode is on when the game starts, once the radio mode is asked for");
         assert!(!c.follow, "the volume is constant by default");
+        assert!(c.ingame, "the folder's music is mixed into the game by default");
         assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
         assert_eq!((c.group, c.volume, c.reference_db), (1, 0.7, None));
         assert!(c.music_dir.ends_with("musique"));
@@ -1226,6 +1259,7 @@ mod tests {
             ("LARP_RADIO_SHUFFLE", "1"),
             ("LARP_RADIO_VOLUME", "65"),
             ("LARP_RADIO_FOLLOW", "0"),
+            ("LARP_RADIO_MUSIC_INGAME", "0"),
             ("LARP_RADIO_REFERENCE_DB", "-22.5"),
             ("LARP_RADIO_GROUP", "7"),
             ("LARP_RADIO_START", "0"),
@@ -1236,7 +1270,7 @@ mod tests {
             ("LARP_RADIO_PAD_NEXT", "DRIGHT-double"),
             ("LARP_RADIO_PAD_PREV", "none"),
         ]));
-        assert!(c.enabled && c.shuffle && c.probe && !c.follow && !c.start_on);
+        assert!(c.enabled && c.shuffle && c.probe && !c.follow && !c.start_on && !c.ingame);
         assert_eq!(c.kind, SourceKind::Folder);
         assert_eq!(c.music_dir, PathBuf::from("D:\\Musique perso"));
         assert_eq!(c.source, Source::Context("playlist:37i9dQZF1DXcBWIGoYBM5M".into()));
