@@ -18,3 +18,5 @@ Les fichiers du jeu ne sont pas fournis · game files are not included.
 ## Licence
 
 GPL v3 (fichier [LICENSE](LICENSE)). Basé sur LARP de LarpCity, sous la même licence · based on LarpCity's LARP, same licence.
+
+DLSS-NR (rendu neuronal) : intégration portée de [larp-frontier](https://github.com/cuddlyblanket/larp-frontier) de cuddlyblanket et contributeurs (GPL-3.0-or-later), `crates/larp-gpu/src/nr.rs` · ported from larp-frontier. Le modèle `nvngx_dlssnr.dll` de NVIDIA n'est pas dans ce dépôt · NVIDIA's model is not part of this repository.

@@ -88,6 +88,8 @@ pub mod hdr;
 pub(crate) mod hudless;
 mod host;
 pub mod nvapi;
+/// DLSS-NR after the upscaler (off unless `LARP_DLSS_NR=1`; ported from larp-frontier).
+pub mod nr;
 mod indirect;
 pub mod list;
 #[cfg(feature = "diagnostics")]

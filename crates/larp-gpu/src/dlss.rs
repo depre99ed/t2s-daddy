@@ -179,6 +179,9 @@ pub fn missing(upscaler: u32, why: &str) {
     if let Some(slot) = upscaler.checked_sub(1).and_then(|i| MISSING.get(i as usize)) {
         let _ = slot.set(why.to_owned());
     }
+    if upscaler == DLSS {
+        crate::nr::without_dlss(why);
+    }
 }
 
 /// Asks for a render size of `scale` of the output size (to the title's
@@ -203,6 +206,7 @@ pub fn render_thread_hooked() {
 /// Neither DLSS nor FSR can answer in this run: why, for [`status`].
 pub fn not_used(why: &str) {
     let _ = NOT_USED.set(why.to_owned());
+    crate::nr::without_dlss(why);
 }
 
 /// What is asked for is taken while the title runs.
@@ -949,11 +953,17 @@ pub fn prepare() -> Result<String, String> {
             std::mem::transmute::<usize, ReleaseFeature>(release),
         )
     };
-    // The model's folder, searched after the program's own (or `dlss\` beside `larp.exe`).
+    // The model's folder, searched after the program's own (or `dlss\` beside `larp.exe`),
+    // then DLSS-NR's own (`LARP_DLSS_NR_PATH`, only while `LARP_DLSS_NR` is on).
     let model = model_folder();
     // Kept for the run: NGX may look in the folder after init returns.
     let paths: &'static [*const u16] = Box::leak(
-        model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
+        model
+            .as_deref()
+            .into_iter()
+            .chain(crate::nr::extra_folder())
+            .map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr())
+            .collect(),
     );
     let log = std::env::var_os("LARP_DLSS_LOG").is_some_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {
@@ -1744,6 +1754,25 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             EVALUATED.fetch_add(1, Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
             code = FFX_OK;
+            // DLSS-NR on the upscaled picture, before the sharpening (`crate::nr`; off by default).
+            if crate::nr::on() {
+                crate::nr::record(
+                    list,
+                    state,
+                    ngx,
+                    &crate::nr::Frame {
+                        output: out,
+                        depth,
+                        vectors,
+                        render,
+                        upscale,
+                        vectors_scale: scale,
+                        jitter,
+                        reset,
+                        depth_inverted: ctx.flags & FFX_DEPTH_INVERTED != 0,
+                    },
+                );
+            }
             crate::sharpen::record(list, state, out, ctx.flags & FFX_HDR != 0);
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
