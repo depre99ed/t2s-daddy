@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -175,6 +175,8 @@ pub(crate) struct Player {
     #[cfg_attr(not(test), allow(dead_code))]
     played: Arc<AtomicU64>,
     done: Receiver<()>,
+    /// What the thread was last told: play (`true`) or pause.
+    playing: Arc<AtomicBool>,
 }
 
 impl Player {
@@ -199,7 +201,7 @@ impl Player {
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "music radio: its thread did not start");
         }
-        Player { tx, gain, played, done }
+        Player { tx, gain, played, done, playing: Arc::new(AtomicBool::new(false)) }
     }
 
     /// The gain the samples are played at, shared with the volume thread (`drive.rs`).
@@ -219,11 +221,18 @@ impl Player {
         self.played.load(Ordering::Relaxed)
     }
 
+    /// Whether the thread was last told to play (its own state follows every command).
+    pub(crate) fn is_playing(&self) -> bool {
+        self.playing.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn play(&self) {
+        self.playing.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Play);
     }
 
     pub(crate) fn pause(&self) {
+        self.playing.store(false, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Pause);
     }
 

@@ -127,12 +127,14 @@ pub(crate) fn volume(base: f32, fade_gain: f32, follow: f32) -> f32 {
     (base * fade_gain * follow).clamp(0.0, 1.0)
 }
 
-/// The base volume of a setting from 0 to 100 (as a fraction): squared, so that the slider
-/// feels even to the ear (40 is -16 dB, 100 is full).
+/// The base volume of a setting from 0 to 100 (as a fraction): linear (70 is a gain of 0.7).
 pub(crate) fn base_from_setting(setting: f32) -> f32 {
-    let s = setting.clamp(0.0, 1.0);
-    s * s
+    setting.clamp(0.0, 1.0)
 }
+
+/// The follow never lowers the music more than this under its base volume (-12 dB), so that it
+/// is heard through a dialogue or a call.
+pub(crate) const FOLLOW_FLOOR: f32 = 0.251_188_64;
 
 /// The share of the music's volume the game's radio asks for: its group's peak over the
 /// reference, at most 1 (the game's radio is as loud as it gets: the music is at its volume).
@@ -267,7 +269,7 @@ mod tests {
         assert!((volume(0.4, 0.5, 0.5) - 0.1).abs() < 1e-6);
         assert_eq!(volume(2.0, 1.0, 1.0), 1.0, "never past full");
         assert_eq!(base_from_setting(1.0), 1.0);
-        assert!((base_from_setting(0.4) - 0.16).abs() < 1e-6, "-16 dB at 40");
+        assert!((base_from_setting(0.7) - 0.7).abs() < 1e-6, "linear");
         assert_eq!(base_from_setting(5.0), 1.0);
     }
 

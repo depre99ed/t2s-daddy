@@ -33,7 +33,7 @@ struct Inbox {
     want: bool,
     /// The follow target the poll hands over, 0 to 1.
     level: f32,
-    /// The base volume (the setting squared).
+    /// The base volume (the setting, linear).
     base: f32,
     /// The folder player's gain, when it is the music's source; else the app's session.
     folder: Option<Arc<AtomicU32>>,

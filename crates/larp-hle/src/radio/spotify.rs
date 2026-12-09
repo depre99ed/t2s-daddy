@@ -20,7 +20,7 @@
 //!   URI the thread therefore checks the session's playback state and sends play when it is not
 //!   playing.
 
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -148,7 +148,8 @@ pub(crate) struct Settings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     /// The radio's station was entered: resume, or (the first time) open `source` and play it.
-    Play { source: Source, shuffle: bool },
+    /// `why` is the reason the probe tells ("enter vehicle", "resume after focus"...).
+    Play { source: Source, shuffle: bool, why: &'static str },
     /// The station was left: fade out, then pause.
     Pause,
     /// The mode is off: fade out and pause if it plays, then put the app's volume back.
@@ -227,7 +228,7 @@ pub(crate) enum Step {
 
 fn plan(memory: &mut Session, command: Command) -> Step {
     match command {
-        Command::Play { source, shuffle } => {
+        Command::Play { source, shuffle, .. } => {
             if memory.opened.as_ref() == Some(&source) {
                 Step::Resume
             } else {
@@ -247,6 +248,7 @@ fn plan(memory: &mut Session, command: Command) -> Step {
 /// needs: the volume is the other thread's (`drive.rs`).
 fn run(rx: Receiver<Command>, settings: Settings) {
     let mut memory = Session::default();
+    let mut rec = super::reconcile::Reconciler::new(std::time::Instant::now());
     // The mode is off: put the app's volume back once the music has faded out.
     let mut release = false;
     #[cfg(windows)]
@@ -254,10 +256,44 @@ fn run(rx: Receiver<Command>, settings: Settings) {
     #[cfg(not(windows))]
     let _ = settings;
     loop {
-        let command = match rx.recv() {
-            Ok(Command::Shutdown) | Err(_) => break,
+        // Nothing to watch: wait for a command. Else wake up for the next look at the player.
+        let received = match rec.due(std::time::Instant::now()) {
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(wait) => rx.recv_timeout(wait),
+        };
+        let command = match received {
+            Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                // The reconciliation: ask again what the player did not do (a lost play, a skip
+                // that left the app paused), on this thread, never on the title's.
+                #[cfg(windows)]
+                {
+                    let now = std::time::Instant::now();
+                    match rec.step(now, be.is_playing()) {
+                        Some(super::reconcile::Action::Play(why)) => {
+                            tracing::info!(why, "radio music: the player does not play, asking it to ({why})");
+                            be.apply(&Step::Resume);
+                        }
+                        Some(super::reconcile::Action::Pause(why)) => {
+                            tracing::info!(why, "radio music: the player plays, asking it to pause ({why})");
+                            be.pause();
+                        }
+                        None => {}
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = rec.step(std::time::Instant::now(), None);
+                continue;
+            }
             Ok(command) => command,
         };
+        let now = std::time::Instant::now();
+        match &command {
+            Command::Play { why, .. } => rec.set(now, super::reconcile::Want::Play, why),
+            Command::Pause | Command::Release => rec.set(now, super::reconcile::Want::Fading, "fading out"),
+            Command::FadedOut if !super::drive::wanted() => rec.set(now, super::reconcile::Want::Pause, "paused"),
+            _ => {}
+        }
         match command {
             Command::Play { .. } => {
                 release = false;
@@ -310,6 +346,7 @@ fn run(rx: Receiver<Command>, settings: Settings) {
                 be.apply(&step);
                 #[cfg(not(windows))]
                 let _ = step;
+                rec.skipped(std::time::Instant::now());
             }
             Command::Shutdown => break,
         }
@@ -393,6 +430,15 @@ mod backends {
                         }
                     }
                 }
+            }
+        }
+
+        /// What the player really does, for the reconciliation: Spotify's media session, or the
+        /// folder player's own state; `None` when it cannot be read (no session).
+        pub(super) fn is_playing(&mut self) -> Option<bool> {
+            match self.active {
+                Active::Spotify => self.app.is_playing(),
+                Active::Folder => self.folder().map(folder::Player::is_playing),
             }
         }
 
@@ -592,6 +638,11 @@ mod os {
             })
         }
 
+        /// Whether the app's media session says it plays (`None`: no session).
+        pub(super) fn is_playing(&mut self) -> Option<bool> {
+            self.session().and_then(|s| Self::status(&s)).map(|st| st == Status::Playing)
+        }
+
         fn status(session: &Session) -> Option<Status> {
             session.GetPlaybackInfo().ok()?.PlaybackStatus().ok()
         }
@@ -788,7 +839,7 @@ mod tests {
     #[test]
     fn the_first_play_opens_the_source_and_later_ones_only_resume() {
         let mut memory = Session::default();
-        let play = |source: &Source| Command::Play { source: source.clone(), shuffle: true };
+        let play = |source: &Source| Command::Play { source: source.clone(), shuffle: true, why: "test" };
         let liked = Source::Liked;
         assert_eq!(
             plan(&mut memory, play(&liked)),

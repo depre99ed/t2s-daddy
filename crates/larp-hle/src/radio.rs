@@ -38,6 +38,7 @@ mod drive;
 mod fader;
 mod folder;
 mod presence;
+mod reconcile;
 mod spotify;
 mod volume;
 
@@ -228,7 +229,7 @@ pub(crate) struct Config {
     pub music_dir: PathBuf,
     /// `LARP_RADIO_SHUFFLE=1` (or `LARP_SPOTIFY_SHUFFLE=1`).
     pub shuffle: bool,
-    /// `LARP_RADIO_VOLUME` (or `LARP_SPOTIFY_VOLUME`): 0 to 100, the music's volume (40), as a fraction.
+    /// `LARP_RADIO_VOLUME` (or `LARP_SPOTIFY_VOLUME`): 0 to 100, the music's volume (70), as a fraction.
     pub volume: f32,
     /// `LARP_RADIO_FOLLOW=0` turns the follow of the game's radio level off (on by default).
     pub follow: bool,
@@ -261,7 +262,7 @@ fn flag(raw: Option<&str>) -> bool {
     raw.map(str::trim).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("yes"))
 }
 
-const DEFAULT_VOLUME: f32 = 0.4;
+const DEFAULT_VOLUME: f32 = 0.7;
 const DEFAULT_GROUP: usize = 1;
 
 /// `musique` beside the runner.
@@ -294,7 +295,7 @@ impl Config {
             Some(v) => match v.parse::<f32>() {
                 Ok(n) if n.is_finite() => (n / 100.0).clamp(0.0, 1.0),
                 _ => {
-                    tracing::warn!(value = %v, "radio music: the volume is not a number from 0 to 100; 40 is used");
+                    tracing::warn!(value = %v, "radio music: the volume is not a number from 0 to 100; 70 is used");
                     DEFAULT_VOLUME
                 }
             },
@@ -534,6 +535,8 @@ struct Core {
     pads: [Presses; 3],
     keys_down: [bool; 3],
     notice: Option<(u64, Instant)>,
+    /// Why the music last did not play (the reason a start tells when it comes back).
+    last_block: &'static str,
     watch: Watch,
 }
 
@@ -563,6 +566,7 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> R {
         pads: Default::default(),
         keys_down: [false; 3],
         notice: None,
+        last_block: "mode off",
         watch: Watch { sounding: 0, since: [None; GROUPS], second: vec![(0.0, 0); GROUPS], second_since: None, last_line: String::new() },
     });
     f(core)
@@ -573,7 +577,60 @@ static HELD: AtomicU32 = AtomicU32::new(0);
 
 /// Whether the player is in a vehicle in play: no pause, menu, map or cut scene.
 fn in_vehicle() -> bool {
-    crate::vehicle::seat() != crate::vehicle::Seat::None && !crate::vehicle::is_cinematic_camera_active() && !crate::settings::is_open()
+    vehicle_block().is_none()
+}
+
+/// Why the music cannot play right now, as the probe words it (`None`: in a vehicle in play).
+fn vehicle_block() -> Option<&'static str> {
+    if crate::vehicle::seat() == crate::vehicle::Seat::None {
+        Some("out of vehicle")
+    } else if crate::vehicle::is_cinematic_camera_active() {
+        Some("cutscene")
+    } else if crate::settings::is_open() {
+        Some("menu")
+    } else if !game_focused() {
+        Some("game in background")
+    } else {
+        None
+    }
+}
+
+/// The foreground window is one of this process's.
+#[cfg(windows)]
+fn game_focused() -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut process = 0;
+    // SAFETY: plain queries; no foreground window gives process 0.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), &mut process);
+        process == GetCurrentProcessId()
+    }
+}
+
+#[cfg(not(windows))]
+fn game_focused() -> bool {
+    true
+}
+
+/// What the probe says about the music: it plays, or why it does not. The game's radio never
+/// pauses it (the mode replaces that radio).
+fn music_status(mode: bool, in_car: bool, block: Option<&'static str>) -> String {
+    if !mode {
+        "paused: mode off".to_owned()
+    } else if in_car {
+        "playing".to_owned()
+    } else {
+        format!("paused: {}", block.unwrap_or("waiting for the vehicle to settle"))
+    }
+}
+
+/// The share of the music the game's radio group asks for. The group is followed only while it
+/// is active (it was above the radio's level in the last seconds, `Presence`): a radio turned
+/// off in the game leaves the group silent, and silence is not a duck. Not active: 1 (the
+/// music at its base volume). Active: never under [`fader::FOLLOW_FLOOR`] (-12 dB).
+fn follow_share(active: bool, held_peak: f32, reference_db: f32) -> f32 {
+    if active { fader::follow_target(held_peak, reference_db).max(fader::FOLLOW_FLOOR) } else { 1.0 }
 }
 
 /// The poll's share while the F10 menu is open: the buttons are the menu's.
@@ -815,7 +872,7 @@ pub(crate) fn probe_started(index: usize, peak: f32, words: &[u32]) {
     tracing::info!("radio probe: group g{index} starts at {:.0} dB; words {}", 20.0 * peak.max(1e-6).log10(), hex.join(" "));
 }
 
-fn probe_tick(core: &mut Core, now: Instant, window: &Window, want: bool, group: usize) {
+fn probe_tick(core: &mut Core, now: Instant, window: &Window, status: &str, group: usize) {
     let w = &mut core.watch;
     // The radio-like groups that start and stop sounding.
     let mut sounding = 0u64;
@@ -850,11 +907,10 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, want: bool, group:
         if !(text == "all silent" && w.last_line == text) {
             tracing::info!("radio probe: mixer ({} groups) {text}", COUNT.load(Ordering::Relaxed));
             tracing::info!(
-                "radio probe: radio group g{group} {:.0} dB, radio {}, mode {}, music {}, volume {:.0} %",
+                "radio probe: radio group g{group} {:.0} dB, game radio {}, mode {}, music {status}, volume {:.0} %",
                 20.0 * level.max(1e-6).log10(),
-                if core.presence.on() { "on" } else { "off" },
+                if core.presence.on() { "active (followed)" } else { "silent (ignored)" },
                 if core.mode { "on" } else { "off" },
-                if want { "plays" } else { "does not" },
                 100.0 * drive::current()
             );
         }
@@ -898,9 +954,10 @@ pub(crate) fn tick() {
             p.wheel = wheel;
         }
     }
-    let vehicle = in_vehicle();
+    let block = vehicle_block();
+    let vehicle = block.is_none();
     let window = take_window();
-    let (want, order, flip, follow) = with_core(|core| {
+    let (want, order, flip, follow, why) = with_core(|core| {
         if let Some((number, _)) = core.notice.filter(|(_, until)| now >= *until) {
             larp_gpu::overlay::t2::notice::hide(number);
             core.notice = None;
@@ -915,9 +972,16 @@ pub(crate) fn tick() {
         };
         // The game's radio is faded out in its group while the mode is on, in or out of a vehicle.
         MUTE.store(if core.mode { 1u64 << c.group } else { 0 }, Ordering::Relaxed);
-        let want = core.mode && in_car && core.presence.on();
+        // The mode replaces the game's radio: the music plays in a vehicle in play whether that
+        // radio is on or off.
+        let want = core.mode && in_car;
+        if !core.mode {
+            core.last_block = "mode off";
+        } else if !want && let Some(b) = block {
+            core.last_block = b;
+        }
         if c.probe {
-            probe_tick(core, now, &window, want, c.group);
+            probe_tick(core, now, &window, &music_status(core.mode, in_car, block), c.group);
         }
         let order = (want != core.playing).then_some(want);
         core.playing = want;
@@ -929,7 +993,8 @@ pub(crate) fn tick() {
             // music falls from a little under it.
             let normal = core.normal.step(peak, in_car && core.presence.on());
             let reference = c.reference_db.unwrap_or(normal - fader::KNEE_DB);
-            let target = fader::follow_target(core.hold.step(peak), reference);
+            let held = core.hold.step(peak);
+            let target = follow_share(core.presence.on(), held, reference);
             fader::worth_sending(core.follow_sent, target).then(|| {
                 core.follow_sent = target;
                 target
@@ -937,7 +1002,12 @@ pub(crate) fn tick() {
         } else {
             None
         };
-        (want, order, flip, follow)
+        let why = match core.last_block {
+            "game in background" => "resume after focus",
+            "mode off" => "mode on",
+            _ => "enter vehicle",
+        };
+        (want, order, flip, follow, why)
     });
     if let Some(target) = follow {
         drive::set_follow(target);
@@ -946,9 +1016,9 @@ pub(crate) fn tick() {
         tracing::info!("radio music: the game's radio is {} (mixer group {})", if on { "on" } else { "off" }, c.group);
     }
     if c.enabled && let Some(play) = order {
-        tracing::info!(play, want, "radio music: {}", if play { "plays" } else { "fades out and pauses" });
+        tracing::info!(play, want, why, "radio music: {} ({why})", if play { "plays" } else { "fades out and pauses" });
         if play {
-            spotify::send(Command::Play { source: c.source.clone(), shuffle: c.shuffle });
+            spotify::send(Command::Play { source: c.source.clone(), shuffle: c.shuffle, why });
         } else {
             spotify::send(Command::Pause);
         }
@@ -1022,7 +1092,7 @@ mod tests {
         assert!(c.start_on, "the mode is on when the game starts, once the radio mode is asked for");
         assert!(c.follow, "the music follows the game's radio");
         assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
-        assert_eq!((c.group, c.volume, c.reference_db), (1, 0.4, None));
+        assert_eq!((c.group, c.volume, c.reference_db), (1, 0.7, None));
         assert!(c.music_dir.ends_with("musique"));
         assert_eq!((c.mode_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "F3, F2, F1");
         let b = |name, gesture| Some(Binding { bit: button_bit(name).unwrap(), gesture });
@@ -1098,7 +1168,7 @@ mod tests {
         ]));
         assert!(!c.enabled);
         assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
-        assert_eq!((c.group, c.volume, c.reference_db), (1, 0.4, None));
+        assert_eq!((c.group, c.volume, c.reference_db), (1, 0.7, None));
         assert_eq!((c.mode_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "the runner's F10 and a non-key fall back");
         let d = Config::read(env(&[]));
         assert_eq!((c.pad_mode, c.pad_next, c.pad_prev), (d.pad_mode, d.pad_next, d.pad_prev), "a bumper, junk and an unknown gesture: the defaults");
@@ -1282,5 +1352,62 @@ mod tests {
         let w = take_window();
         assert!(w.peak[g] >= 0.1 && w.frames[g] > 300);
         assert_eq!(note_group(99, 64, 0.5), 1.0);
+    }
+
+    /// One tick of the follow, as `tick` runs it: the group's level in, the music's share out.
+    fn follow_run(p: &mut Presence, hold: &mut fader::Hold, t0: Instant, from_ms: u64, to_ms: u64, peak: f32) -> Vec<f32> {
+        let mut shares = Vec::new();
+        let mut t = from_ms;
+        while t < to_ms {
+            p.step(t0 + Duration::from_millis(t), peak, 9);
+            shares.push(follow_share(p.on(), hold.step(peak), fader::REFERENCE_DB - fader::KNEE_DB));
+            t += 50;
+        }
+        shares
+    }
+
+    #[test]
+    fn the_game_radio_off_on_entering_does_not_stop_the_music() {
+        // The log of 18:42: g1 at -50 / -63 dB in the vehicle, the radio off.
+        let (mut p, mut hold, t0) = (Presence::default(), fader::Hold::default(), Instant::now());
+        let shares = follow_run(&mut p, &mut hold, t0, 0, 30_000, 0.0007);
+        assert!(!p.on());
+        assert!(shares.iter().all(|s| *s == 1.0), "the music stays at its base volume");
+        assert_eq!(fader::volume(fader::base_from_setting(0.7), 1.0, shares[0]), 0.7, "final volume = base");
+        // The mode on and in a vehicle in play: it plays, whatever the radio does.
+        assert_eq!(music_status(true, true, None), "playing");
+        assert_eq!(music_status(true, false, Some("menu")), "paused: menu");
+        assert_eq!(music_status(true, false, Some("out of vehicle")), "paused: out of vehicle");
+        assert_eq!(music_status(false, true, None), "paused: mode off");
+    }
+
+    #[test]
+    fn a_dialogue_over_an_active_radio_lowers_the_music_and_never_pauses_it() {
+        let (mut p, mut hold, t0) = (Presence::default(), fader::Hold::default(), Instant::now());
+        let up = follow_run(&mut p, &mut hold, t0, 0, 3000, 0.1);
+        assert!(p.on());
+        assert_eq!(*up.last().unwrap(), 1.0);
+        // A dialogue's fall of 8 s, under the 10 s that make a radio off.
+        let down = follow_run(&mut p, &mut hold, t0, 3000, 11_000, 0.0006);
+        assert!(p.on());
+        // Lowered, by 12 dB at most under the base volume.
+        let last = *down.last().unwrap();
+        assert!(last < 0.3 && last >= fader::FOLLOW_FLOOR, "{last}");
+        let v = fader::volume(fader::base_from_setting(0.7), 1.0, last);
+        assert!(v >= 0.7 * 0.251 - 1e-4 && v < 0.7, "{v}");
+        assert_eq!(music_status(true, true, None), "playing");
+        // And it comes back with the radio.
+        let back = follow_run(&mut p, &mut hold, t0, 11_000, 12_000, 0.1);
+        assert_eq!(*back.last().unwrap(), 1.0);
+    }
+
+    #[test]
+    fn a_radio_silent_for_long_is_no_longer_followed() {
+        let (mut p, mut hold, t0) = (Presence::default(), fader::Hold::default(), Instant::now());
+        follow_run(&mut p, &mut hold, t0, 0, 3000, 0.1);
+        let shares = follow_run(&mut p, &mut hold, t0, 3000, 20_000, 0.0006);
+        assert!(!p.on());
+        assert!(shares.iter().any(|s| *s < 0.3), "followed down first");
+        assert_eq!(*shares.last().unwrap(), 1.0, "then back at the base volume");
     }
 }

@@ -213,18 +213,18 @@ mod tests {
                 let s = (t / 1000) % 86400;
                 println!("{:02}:{:02}:{:02}.{:03} radio {}", s / 3600, s / 60 % 60, s % 60, t % 1000, if state { "ON" } else { "OFF" });
             }
-            let play = vehicle && presence.on();
+            let play = vehicle;
             // The music's share of its volume, as the follow gives it, once a second: the normal
             // level is learned from the log's seconds in a vehicle with the radio on.
             if vehicle && t % 1000 < 50 {
                 for _ in 0..20 {
-                    normal.step(level, play);
+                    normal.step(level, presence.on());
                 }
                 if play {
                     let reference = normal.db() - crate::radio::fader::KNEE_DB;
-                    let target = crate::radio::fader::follow_target(level, reference);
+                    let target = crate::radio::follow_share(presence.on(), level, reference);
                     let s = (t / 1000) % 86400;
-                    println!("{:02}:{:02}:{:02}   g1 {:.0} dB, normal {:.0} dB -> music at {:.0} dB", s / 3600, s / 60 % 60, s % 60, 20.0 * level.max(1e-6).log10(), normal.db(), 20.0 * target.max(1e-6).log10());
+                    println!("{:02}:{:02}:{:02}   g1 {:.0} dB ({}), normal {:.0} dB -> music at {:.0} dB", s / 3600, s / 60 % 60, s % 60, 20.0 * level.max(1e-6).log10(), if presence.on() { "followed" } else { "ignored" }, normal.db(), 20.0 * target.max(1e-6).log10());
                 }
             }
             if play != was {
