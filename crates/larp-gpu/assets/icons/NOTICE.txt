@@ -1,0 +1,4 @@
+The tab icons of the F10 menu (display_settings, tune, sports_esports, dashboard, save, headphones,
+memory) are Material Symbols (Rounded, filled) by Google, under the Apache License 2.0
+(LICENSE-Apache-2.0.txt, next to this file). They are used unchanged: their outlines are
+rasterised by `crates/larp-gpu/src/overlay/t2/icons.rs`.

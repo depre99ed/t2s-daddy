@@ -5,6 +5,7 @@
 //! the pipelines' progress, as a 1920 x 1080 output shows them, into `LARP_MENU_PREVIEW_DIR` (by
 //! default `apercus-menu` beside the source folder).
 
+use super::Icon;
 use super::menu::{Choosing, Confirm, Control, Device, Help, Hit, Key, KeyNames, Line, MenuView, Row, Tone};
 
 fn row(label: &str, value: &str, control: Control) -> Line {
@@ -26,7 +27,7 @@ fn hints() -> Vec<(Key, String)> {
 
 fn tabs() -> Vec<String> {
     [
-        "Image",
+        "Graphismes",
         "Graphismes avancés (non testés)",
         "Commandes",
         "Interface",
@@ -45,6 +46,7 @@ fn base(tab: usize, lines: Vec<Line>, picked: usize, help: Help, device: Device)
         fps: Some(41.0),
         paused: Some("En pause".into()),
         tabs: tabs(),
+        tab_icons: vec![Icon::Graphics, Icon::Advanced, Icon::Controls, Icon::Interface, Icon::Saves, Icon::Music, Icon::Runner],
         tab,
         lines,
         picked,
@@ -59,6 +61,7 @@ fn base(tab: usize, lines: Vec<Line>, picked: usize, help: Help, device: Device)
         text_scale: 1.0,
         hover: None,
         scroll: None,
+        pending: "Au prochain lancement".into(),
     }
 }
 
@@ -256,6 +259,43 @@ fn strip_section(device: Device) -> MenuView {
     v
 }
 
+/// The Graphismes tab as the validated mock-up shows it (the F10 redesign): segmented values,
+/// a switch, a value between arrows, a change for the next launch.
+fn mockup() -> MenuView {
+    let seg = |options: &[&str], at: usize, span: usize| Control::Segmented { options: options.iter().map(|s| s.to_string()).collect(), at: Some(at), cursor: None, span };
+    let lines = vec![
+        Line::Section("Profils".into()),
+        row("Profil", "Équilibré", seg(&["Performance", "Équilibré", "Qualité", "Beau"], 1, 4)),
+        Line::Section("Affichage".into()),
+        row("Mode d’affichage", "Sans bordure", seg(&["Fenêtre", "Sans bordure", "Plein écran"], 1, 1)),
+        row("Résolution", "1920 × 1080", Control::Choice { many: true }),
+        row("Limite d’images par seconde", "60", Control::Choice { many: false }),
+        row("Étirer à la fenêtre", "Non", Control::Switch(false)),
+        Line::Section("DLSS".into()),
+        row("Mode", "Qualité", seg(&["Natif", "Qualité", "Équilibré", "Perf."], 1, 1)),
+        Line::Row(Row { label: "Modèle DLSS".into(), value: "K".into(), control: Control::Choice { many: true }, dim: false, dot: Some(Tone::Wait) }),
+        row("Netteté", "0,4", Control::Choice { many: true }),
+        Line::Section("Génération d’images".into()),
+        row("Génération d’images", "×2", seg(&["Non", "×2", "×3", "×4"], 1, 1)),
+        row("NVIDIA Reflex", "Oui", Control::Switch(true)),
+    ];
+    let help = Help {
+        title: "Résolution".into(),
+        text: "Taille de l’image du jeu. En plein écran sans bordure, la résolution de ton écran donne l’image la plus nette.".into(),
+        badges: vec![("Au prochain lancement".into(), Tone::Wait)],
+        notes: vec![],
+    };
+    let mut v = base(0, lines, 4, help, Device::Keyboard);
+    v.hints = vec![
+        (Key::Confirm, "Choisir".into()),
+        (Key::Back, "Fermer".into()),
+        (Key::Reset, "Défaut".into()),
+        (Key::Tabs, "Onglets".into()),
+    ];
+    v.hover = Some(Hit::Row(8));
+    v
+}
+
 fn out_dir() -> std::path::PathBuf {
     match std::env::var_os("LARP_MENU_PREVIEW_DIR") {
         Some(d) => d.into(),
@@ -285,6 +325,7 @@ fn render_menu_preview() {
     let save = |name: &str, rgb: Vec<[u8; 3]>| {
         super::write_png(&dir.join(name), w, h, &rgb).expect("written");
     };
+    save("0-maquette-graphismes.png", super::menu_preview(&mockup(), w, h, 1.0).unwrap());
     save("1-menu-affichage-clavier.png", super::menu_preview(&display(Device::Keyboard), w, h, 1.0).unwrap());
     let mut choosing = display(Device::Xbox);
     choosing.choosing = Some(Choosing {
@@ -390,9 +431,9 @@ fn the_tabs_column_holds_every_tab_at_1080p() {
     let v = display(Device::Keyboard);
     assert_eq!(v.tabs.len(), 7);
     let (pw, _, _) = super::menu::paint(&v, 1920, 1080).expect("painted");
-    assert_eq!(pw, 760);
-    // 7 tabs of 36 pixels under the keys fit between the head and the foot (64 + 52 high).
-    assert!(52 + 7 * 36 <= 1080 - 64 - 52 - 8);
+    assert_eq!(pw, 800);
+    // 7 tabs of 62 pixels (a 4 pixel gap) fit between the head and the foot (75 + 59 high).
+    assert!(6 + 7 * 66 <= 1080 - 75 - 59 - 8);
 }
 
 /// The strip at 4K and at 720p lands where the anchor and the offset say, scaled to the output's

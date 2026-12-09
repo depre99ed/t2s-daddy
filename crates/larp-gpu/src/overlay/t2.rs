@@ -5,6 +5,8 @@
 //! never on the title's threads.
 
 mod canvas;
+mod icons;
+pub use icons::Icon;
 pub mod menu;
 pub mod notice;
 pub(crate) mod power;

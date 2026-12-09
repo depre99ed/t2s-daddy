@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
 
 use super::canvas::{Canvas, fit, wrap};
+use super::Icon;
 use super::text::{self, Style, Weight};
 use super::tokens::*;
 
@@ -53,6 +54,11 @@ pub enum Control {
     Choice { many: bool },
     /// Something done when confirmed (apply a profile, save, export).
     Action,
+    /// A few short values side by side, the one in place on a light chip (a profile, a display
+    /// mode). `at`: the one in place (none: none of them); `cursor`: the one the keyboard's cursor
+    /// is on, in a group; `span`: how many of the tab's rows the line stands for (a group of
+    /// rows, one value each, shown as one control: 1 for a row of its own).
+    Segmented { options: Vec<String>, at: Option<usize>, cursor: Option<usize>, span: usize },
     /// A figure, read only.
     Info,
     /// A colour: its name and a square of it (none: an empty square); left and right go through
@@ -132,6 +138,8 @@ pub struct MenuView {
     /// "Game paused", when it is.
     pub paused: Option<String>,
     pub tabs: Vec<String>,
+    /// Each tab's icon (the same length as `tabs`).
+    pub tab_icons: Vec<Icon>,
     pub tab: usize,
     pub lines: Vec<Line>,
     /// The index in `lines` of the row under the cursor.
@@ -154,6 +162,8 @@ pub struct MenuView {
     /// The list's scroll set by the mouse wheel, in pixels of a 1080-line output at the text's
     /// size 1; `None`: it follows the row under the cursor.
     pub scroll: Option<f32>,
+    /// "Next launch": what a row with a change waiting says after its value.
+    pub pending: String,
 }
 
 /// What a point of the panel is over: the places the pointer can act on. The numbers are those of
@@ -165,6 +175,8 @@ pub enum Hit {
     Panel,
     Tab(usize),
     Row(usize),
+    /// A value of a segmented control: the row's place (the first of a group), the value's.
+    Segment(usize, usize),
     Option(usize),
     /// The "yes" and the "no" of the question over the panel.
     Yes,
@@ -208,8 +220,8 @@ fn tone_colour(tone: Tone) -> Rgb {
 
 /// The tabs' column at the panel's left, and the rows' and help's beside it, in pixels of a
 /// 1080-line output: every tab in sight at once, however many there are.
-const TABS_W: f32 = 200.0;
-const CONTENT_W: f32 = 560.0;
+const TABS_W: f32 = 92.0;
+const CONTENT_W: f32 = 708.0;
 
 /// The panel's width for an output `w` x `h` at the text scale `scale`: the tabs' column and the
 /// content's, at most 62 % of the output's width (the game stays in sight on the left).
@@ -224,14 +236,16 @@ fn draw_key(c: &mut Canvas, x: f32, mid: f32, key: Key, device: Device, names: &
     let stroke = (1.5 * u).max(1.0);
     let round_key = |c: &mut Canvas, x: f32, label: &str| -> f32 {
         let style = KEY.at(u);
-        let w = (text::width(label, style) + 12.0 * u).max(face);
-        c.rounded(x, mid - face / 2.0, x + w, mid + face / 2.0, 5.0 * u, S3, 1.0);
+        let w = (text::width(label, style) + 14.0 * u).max(face);
+        // A keycap: a face a step lighter with a dark edge under it.
+        c.rounded(x, mid - face / 2.0 + u, x + w, mid + face / 2.0 + u, 5.0 * u, BLACK, 0.4);
+        c.rounded(x, mid - face / 2.0, x + w, mid + face / 2.0, 5.0 * u, WHITE, PICKED);
         let tw = text::width(label, style);
         c.text(x + (w - tw) / 2.0, mid + text::cap_height(style.size) / 2.0, label, style, T1, 1.0);
         w
     };
     let circle_letter = |c: &mut Canvas, x: f32, letter: &str| -> f32 {
-        c.disc(x + face / 2.0, mid, face / 2.0, S3, 1.0);
+        c.disc(x + face / 2.0, mid, face / 2.0, WHITE, PICKED);
         let style = KEY.at(u);
         let tw = text::width(letter, style);
         c.text(x + (face - tw) / 2.0, mid + text::cap_height(style.size) / 2.0, letter, style, T1, 1.0);
@@ -239,7 +253,7 @@ fn draw_key(c: &mut Canvas, x: f32, mid: f32, key: Key, device: Device, names: &
     };
     let ps = |c: &mut Canvas, x: f32, shape: u8| -> f32 {
         let (cx, r) = (x + face / 2.0, face / 2.0);
-        c.disc(cx, mid, r, S3, 1.0);
+        c.disc(cx, mid, r, WHITE, PICKED);
         let s = 4.5 * u;
         match shape {
             0 => {
@@ -257,7 +271,7 @@ fn draw_key(c: &mut Canvas, x: f32, mid: f32, key: Key, device: Device, names: &
         }
         face
     };
-    let gap = 4.0 * u;
+    let gap = 6.0 * u;
     match (key, device) {
         (Key::Confirm, Device::Xbox) => circle_letter(c, x, "A"),
         (Key::Back, Device::Xbox) => circle_letter(c, x, "B"),
@@ -305,21 +319,22 @@ struct Frame {
     fh: f32,
     hair: f32,
     pad: f32,
+    /// Where a row's content ends (its control's right edge).
     right: f32,
-    head_h: f32,
     body_top: f32,
     foot_top: f32,
     tabs_w: f32,
     x0: f32,
-    tab_pad: f32,
-    /// The tabs' column: a tab's height, the column's top and bottom, how far it scrolls, the
-    /// height of every tab together, and the tab shown.
+    /// The tabs' rail: the step from one tab to the next, a tab's height, the rail's top and
+    /// bottom, how far it scrolls, the height of every tab together, and the tab shown.
     tab_each: f32,
+    tab_h: f32,
     tab_top: f32,
     tab_bottom: f32,
     tab_scroll: f32,
     tab_total: f32,
     tab: usize,
+    /// Where a row's text starts, and the room between it and `right`.
     cpad: f32,
     text_room: f32,
     help_top: f32,
@@ -336,6 +351,12 @@ struct Frame {
 /// What the row picked or the values chosen from would be at the help's foot.
 const OPTION_EACH: f32 = 32.0;
 
+/// The rows' band: from this far right of the rail's divider to this far from the panel's edge.
+const ROW_LEFT: f32 = 16.0;
+const ROW_RIGHT: f32 = 28.0;
+/// The text's inset in a row's band.
+const ROW_INSET: f32 = 12.0;
+
 impl Frame {
     /// `None` for an output too small to paint.
     fn new(v: &MenuView, w: u32, h: u32) -> Option<Frame> {
@@ -347,55 +368,52 @@ impl Frame {
         let pw = panel_width(w, h, scale);
         let (fw, fh) = (pw as f32, h as f32);
         let hair = u.round().max(1.0);
-        let pad = SP5 * u;
-        let right = fw - pad;
-        let head_h = 64.0 * u;
-        let body_top = head_h + hair;
-        let foot_h = 52.0 * u;
-        let foot_top = fh - foot_h;
-        // The tabs' column: the keys that turn them at its top, then every tab, one under the
-        // other; more tabs than room: it scrolls to keep the one shown in sight.
+        let pad = 32.0 * u;
+        let head_h = 75.0 * u;
+        let body_top = head_h;
+        let foot_top = fh - (58.0 * u + hair);
+        // The tabs' rail: every tab, one under the other (an icon over its name); more tabs than
+        // room: it scrolls to keep the one shown in sight.
         let tabs_w = (TABS_W * u).min(fw * 0.32).round();
         let x0 = tabs_w + hair;
-        let tab_pad = (SP4 + SP1) * u;
-        let tab_each = 36.0 * u;
-        let (tab_top, tab_bottom) = (body_top + 52.0 * u, foot_top - SP2 * u);
-        let room = (tab_bottom - tab_top).max(tab_each);
-        let tab_total = v.tabs.len() as f32 * tab_each;
+        let tab_each = 66.0 * u;
+        let tab_h = 62.0 * u;
+        let (tab_top, tab_bottom) = (body_top + 6.0 * u, foot_top - SP2 * u);
+        let room = (tab_bottom - tab_top).max(tab_h);
+        let tab_total = v.tabs.len() as f32 * tab_each - (tab_each - tab_h);
         let tab = v.tab.min(v.tabs.len().saturating_sub(1));
         let mut tab_scroll = 0.0f32;
         if tab_total > room {
-            // The tab shown in the middle of the column where it can be.
-            tab_scroll = (tab as f32 * tab_each + tab_each / 2.0 - room / 2.0).clamp(0.0, tab_total - room);
+            // The tab shown in the middle of the rail where it can be.
+            tab_scroll = (tab as f32 * tab_each + tab_h / 2.0 - room / 2.0).clamp(0.0, tab_total - room);
         }
-        // The content beside the column: the rows, then the help (or the values to choose from)
-        // over the foot.
-        let cpad = x0 + pad;
+        // The content beside the rail: the tab's name, the rows, then the help (or the values to
+        // choose from) over the foot.
+        let cpad = x0 + (ROW_LEFT + ROW_INSET) * u;
+        let right = fw - (ROW_RIGHT + ROW_INSET) * u;
         let text_room = right - cpad;
-        let row_h = 40.0 * u;
+        let row_h = 44.0 * u;
         let help_h = match &v.choosing {
             Some(ch) => (76.0 * u + ch.options.len() as f32 * OPTION_EACH * u).clamp(216.0 * u, fh * 0.55),
-            None => 216.0 * u,
+            None => 204.0 * u,
         };
         let help_top = foot_top - help_h;
-        // The list: section titles and rows.
-        let (list_top, list_bottom) = (body_top + SP2 * u, help_top - SP2 * u);
+        // The list: section titles and rows, under the tab's name.
+        let (list_top, list_bottom) = (body_top + 42.0 * u, help_top - 4.0 * u);
         let mut ys: Vec<(f32, f32)> = Vec::with_capacity(v.lines.len());
         let mut y = list_top;
-        for (i, l) in v.lines.iter().enumerate() {
+        for l in &v.lines {
             let hgt = match l {
                 Line::Section(_) => {
-                    if i > 0 {
-                        y += SP3 * u;
-                    }
-                    32.0 * u
+                    y += 18.0 * u;
+                    23.0 * u
                 }
                 Line::Row(_) => row_h,
             };
             ys.push((y, y + hgt));
             y += hgt;
         }
-        let content_end = y;
+        let content_end = y + 8.0 * u;
         // It scrolls to keep the row under the cursor (and its section's title) in sight, unless
         // the wheel set it.
         let mut scroll = 0.0f32;
@@ -421,13 +439,12 @@ impl Frame {
             hair,
             pad,
             right,
-            head_h,
             body_top,
             foot_top,
             tabs_w,
             x0,
-            tab_pad,
             tab_each,
+            tab_h,
             tab_top,
             tab_bottom,
             tab_scroll,
@@ -446,11 +463,16 @@ impl Frame {
         })
     }
 
-    /// Tab `i`'s place in the column (its top and bottom), `None` while it is scrolled out.
+    /// Tab `i`'s place in the rail (its top and bottom), `None` while it is scrolled out.
     fn tab_span(&self, i: usize) -> Option<(f32, f32)> {
         let y0 = self.tab_top + i as f32 * self.tab_each - self.tab_scroll;
-        let y1 = y0 + self.tab_each;
+        let y1 = y0 + self.tab_h;
         (y0 >= self.tab_top - 0.5 && y1 <= self.tab_bottom + 0.5).then_some((y0, y1))
+    }
+
+    /// The rows' band: where a row's lit background starts and ends.
+    fn band(&self) -> (f32, f32) {
+        (self.x0 + ROW_LEFT * self.u, self.fw - ROW_RIGHT * self.u)
     }
 
     /// Line `i`'s place in the list as it is scrolled (top and bottom), `None` while it is not
@@ -524,6 +546,69 @@ pub fn locate(v: &MenuView, w: u32, h: u32, x: f32, y: f32) -> Option<Pointed> {
     Some(pointed)
 }
 
+/// A segmented control laid out: its track and each value's cell.
+struct Segs {
+    track: Rect,
+    cells: Vec<Rect>,
+}
+
+/// The segmented control of `row` (a row of the list between `y0` and `y1`, its text starting at
+/// `pad` and its controls ending at `right`), or `None` when the row is not one or its values do
+/// not fit beside its label (it is then shown as a value between arrows).
+fn segments(row: &Row, (y0, y1): (f32, f32), pad: f32, right: f32, u: f32) -> Option<Segs> {
+    let Control::Segmented { options, .. } = &row.control else { return None };
+    if options.is_empty() {
+        return None;
+    }
+    let mid = (y0 + y1) / 2.0;
+    let widths: Vec<f32> = options.iter().map(|o| text::width(o, SEGMENT_ON.at(u)) + 28.0 * u).collect();
+    let track_w = widths.iter().sum::<f32>() + 6.0 * u;
+    let label_w = text::width(&row.label, ROW.at(u));
+    // The label keeps its place, and a pending change's words keep theirs.
+    let tag = if row.dot == Some(Tone::Wait) { 120.0 * u } else { 0.0 };
+    if track_w > (right - pad) - label_w - 24.0 * u - tag {
+        return None;
+    }
+    let x_end = right;
+    let mut x = x_end - track_w + 3.0 * u;
+    let cells = widths
+        .iter()
+        .map(|w| {
+            let cell = Rect { x0: x, y0: mid - 14.0 * u, x1: x + w, y1: mid + 14.0 * u };
+            x += w;
+            cell
+        })
+        .collect();
+    Some(Segs { track: Rect { x0: x_end - track_w, y0: mid - 17.0 * u, x1: x_end, y1: mid + 17.0 * u }, cells })
+}
+
+/// How many of the tab's rows a line of the list stands for (a group of profiles is one line).
+fn span_of(line: &Line) -> usize {
+    match line {
+        Line::Row(Row { control: Control::Segmented { span, .. }, .. }) => (*span).max(1),
+        Line::Row(_) => 1,
+        Line::Section(_) => 0,
+    }
+}
+
+/// The tab's name as the rail shows it: without a trailing "(…)" (the whole name heads the list).
+fn rail_name(name: &str) -> &str {
+    match name.rfind(" (") {
+        Some(i) if name.ends_with(')') && i > 0 => &name[..i],
+        _ => name,
+    }
+}
+
+/// The rail's label broken into at most two lines.
+fn rail_lines(name: &str, u: f32, room: f32) -> Vec<String> {
+    let mut lines = wrap(rail_name(name), RAIL.at(u), room);
+    if lines.len() > 2 {
+        let rest = lines.split_off(1).join(" ");
+        lines.push(fit(&rest, RAIL.at(u), room));
+    }
+    lines
+}
+
 fn hit_in(v: &MenuView, f: &Frame, x: f32, y: f32) -> Hit {
     // A question over the panel takes everything: its two buttons, else nothing.
     if v.confirm.is_some() {
@@ -564,15 +649,24 @@ fn hit_in(v: &MenuView, f: &Frame, x: f32, y: f32) -> Hit {
     if x >= f.x0 && y >= f.list_top && y < f.list_bottom {
         let mut row = 0;
         for (i, line) in v.lines.iter().enumerate() {
-            if matches!(line, Line::Row(_)) {
+            let span = span_of(line);
+            if let Line::Row(r) = line {
                 if let Some((y0, y1)) = f.line_span(i)
                     && y >= y0
                     && y < y1
                 {
-                    return Hit::Row(row);
+                    if let Some(segs) = segments(r, (y0, y1), f.cpad, f.right, f.u) {
+                        if y >= segs.track.y0 && y < segs.track.y1 {
+                            if let Some(k) = segs.cells.iter().position(|c| x >= c.x0 && x < c.x1) {
+                                return Hit::Segment(row, k);
+                            }
+                        }
+                    }
+                    // A group of rows shown as one control acts by its values only.
+                    return if span > 1 { Hit::Panel } else { Hit::Row(row) };
                 }
-                row += 1;
             }
+            row += span;
         }
     }
     Hit::Panel
@@ -597,82 +691,95 @@ pub fn pointed(across: f32, down: f32) -> Option<Pointed> {
 
 /// The panel for an output `w` x `h`: its size and pixels, straight alpha.
 ///
-/// The head (the runner's name, version, frame rate) and the foot (the buttons) span the panel;
-/// between them the tabs are listed down a column at the left, the one shown marked as the row
-/// under the cursor is, and the tab's rows with the help under them fill the rest.
+/// The head (the runner's name, version, the pause and the frame rate) and the foot (the buttons)
+/// span the panel; between them the tabs are listed down a rail at the left (an icon over a name),
+/// the one shown tinted with the accent, and the tab's name, rows and help fill the rest.
 pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     if !text::ready() {
         return None;
     }
     let frame = Frame::new(v, w, h)?;
-    let Frame { u, pw, fw, fh, hair, pad, right, head_h, body_top, foot_top, tabs_w, x0, tab_pad, cpad, text_room, help_top, help_bottom, .. } = frame;
+    let Frame { u, pw, fw, fh, hair, pad, right, body_top, foot_top, tabs_w, x0, cpad, text_room, help_top, help_bottom, .. } = frame;
     let (top, bottom, content_end, scroll) = (frame.list_top, frame.list_bottom, frame.content_end, frame.scroll);
     let mut c = Canvas::new(pw, h);
-    c.fill(BG, (1.0 - f32::from(v.see.min(80)) / 100.0).max(0.2));
+    // Dark and translucent (the game's own picture is not blurred behind it: the overlay blends
+    // this picture over the frame and reads nothing of it).
+    c.fill(PANEL, (1.0 - f32::from(v.see.min(80)) / 100.0).max(0.2));
     // The edge against the game.
     c.rect(0.0, 0.0, hair, fh, WHITE, LINE2);
 
-    // The head: name and version on the left, the frame rate on the right.
-    let base = 40.0 * u;
-    let name_w = c.text(pad, base, &v.name, HEAD.at(u).tracked(-0.01), T1, 1.0);
-    let mut room_end = right;
-    if let Some(fps) = v.fps {
-        let unit = CAPTION.at(u);
-        let x = c.text_right(right, base, "fps", unit, T3, 1.0);
-        let fig = TITLE.at(u).tabular();
-        room_end = c.text_right(x - SP1 * u, base, &format!("{fps:.0}"), fig, T1, 1.0);
-    }
+    // The head: name and version on the left, the pause and the frame rate on the right.
+    let mid = 41.5 * u;
+    let name_w = c.text(pad, mid + text::cap_height(HEAD.at(u).size) / 2.0, &v.name, HEAD.at(u).tracked(-0.01), T1, 1.0);
+    let mut room_end = fw - pad;
     if let Some(word) = &v.paused {
-        let style = CAPTION.at(u).tracked(0.08);
-        let word = word.to_uppercase();
-        room_end = c.text_right(room_end - SP3 * u, base, &word, style, T3, 1.0);
+        let style = CAPTION.at(u);
+        let tw = text::width(word, style);
+        let (bw, bh) = (10.0 * u + 6.0 * u + 6.0 * u + tw + 10.0 * u, 25.0 * u);
+        let bx = room_end - bw;
+        c.rounded(bx, mid - bh / 2.0, room_end, mid + bh / 2.0, bh / 2.0, WHITE, HOVER);
+        c.disc(bx + 10.0 * u + 3.0 * u, mid, 3.0 * u, WAIT, 1.0);
+        c.text(bx + 22.0 * u, mid + text::cap_height(style.size) / 2.0, word, style, T2, 1.0);
+        room_end = bx - SP3 * u;
     }
-    let version_room = room_end - (pad + name_w + SP2 * u) - SP3 * u;
-    if version_room > 0.0 {
-        let shown = fit(&v.version, SMALL.at(u), version_room);
-        c.text(pad + name_w + SP2 * u, base, &shown, SMALL.at(u), T3, 1.0);
+    if let Some(fps) = v.fps {
+        let style = CAPTION.at(u).tabular();
+        room_end = c.text_right(room_end, mid + text::cap_height(style.size) / 2.0, &format!("{fps:.0} fps"), style, T3, 1.0) - SP3 * u;
     }
-    c.rect(0.0, head_h, fw, head_h + hair, WHITE, LINE);
+    let version_x = pad + name_w + SP3 * u;
+    if room_end - version_x > 0.0 {
+        let style = SMALL.at(u);
+        let shown = fit(&v.version, style, room_end - version_x);
+        c.text(version_x, mid + text::cap_height(style.size) / 2.0, &shown, style, T3, 1.0);
+    }
 
     // The foot: the buttons, named for the device last used.
     c.rect(0.0, foot_top, fw, foot_top + hair, WHITE, LINE);
     {
-        let mid = foot_top + (fh - foot_top) / 2.0;
+        let mid = foot_top + hair + 16.0 * u + 10.0 * u;
         let style = SMALL.at(u);
         let mut x = pad;
         for (key, label) in &v.hints {
-            let need = key_width(*key, v.device, &v.keys, u) + SP2 * u + text::width(label, style);
-            if x + need > right {
+            let need = key_width(*key, v.device, &v.keys, u) + 6.0 * u + text::width(label, style);
+            if x + need > fw - pad {
                 break;
             }
-            x += draw_key(&mut c, x, mid, *key, v.device, &v.keys, u) + SP2 * u;
-            x += c.text(x, mid + text::cap_height(style.size) / 2.0, label, style, T2, 1.0) + SP4 * u + SP1 * u;
+            x += draw_key(&mut c, x, mid, *key, v.device, &v.keys, u) + 6.0 * u;
+            x += c.text(x, mid + text::cap_height(style.size) / 2.0, label, style, T2, 1.0) + 20.0 * u;
         }
     }
 
-    // The tabs' column: the keys that turn them at its top, then every tab, one under the other;
-    // the one shown on the lighter band with the accent's bar. More tabs than room: the column
-    // scrolls to keep the one shown in sight, a thin bar at its right saying how far.
-    c.rect(hair, body_top, tabs_w, foot_top, WHITE, 0.025);
-    c.rect(tabs_w, body_top, x0, foot_top, WHITE, LINE);
+    // The tabs' rail: an icon over a name, centred; the one shown tinted with the accent. More
+    // tabs than room: the rail scrolls to keep the one shown in sight, a thin bar saying how far.
+    c.rect(tabs_w, body_top, x0, help_top, WHITE, LINE);
     {
-        let keys_mid = body_top + 26.0 * u;
-        draw_key(&mut c, tab_pad, keys_mid, Key::Tabs, v.device, &v.keys, u);
         let (tab_top, tab_bottom, total, scroll, tab) = (frame.tab_top, frame.tab_bottom, frame.tab_total, frame.tab_scroll, frame.tab);
-        let room = (tab_bottom - tab_top).max(frame.tab_each);
+        let room = (tab_bottom - tab_top).max(frame.tab_h);
+        let (ix0, ix1) = (14.0 * u, tabs_w - 10.0 * u);
+        let cx = (ix0 + ix1) / 2.0;
         for (i, name) in v.tabs.iter().enumerate() {
             let Some((y0, y1)) = frame.tab_span(i) else { continue };
             let shown = i == tab;
-            let mid = (y0 + y1) / 2.0;
+            let hovered = v.hover == Some(Hit::Tab(i));
             if shown {
-                c.rounded(8.0 * u, y0 + 2.0 * u, tabs_w - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
-                c.rounded(8.0 * u, y0 + 10.0 * u, 11.0 * u, y1 - 10.0 * u, 1.5 * u, ACCENT, 1.0);
-            } else if v.hover == Some(Hit::Tab(i)) {
-                c.rounded(8.0 * u, y0 + 2.0 * u, tabs_w - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
+                c.rounded(ix0, y0, ix1, y1, 14.0 * u, ACCENT, 0.14);
+            } else if hovered {
+                c.rounded(ix0, y0, ix1, y1, 14.0 * u, WHITE, HOVER);
             }
-            let style = if shown { BODY_STRONG.at(u) } else { BODY.at(u) };
-            let label = fit(name, style, tabs_w - tab_pad - SP3 * u);
-            c.text(tab_pad, mid + text::cap_height(style.size) / 2.0, &label, style, if shown { T1 } else { T2 }, 1.0);
+            let style = RAIL.at(u);
+            let lines = rail_lines(name, u, ix1 - ix0 - 2.0 * u);
+            let line_h = 12.65 * u;
+            let block = 24.0 * u + 5.0 * u + lines.len() as f32 * line_h;
+            let top = y0 + (y1 - y0 - block) / 2.0;
+            let ink = if shown { T1 } else if hovered { T1 } else { T2 };
+            if let Some(&icon) = v.tab_icons.get(i) {
+                c.icon(cx - 12.0 * u, top, 24.0 * u, icon, if shown { ACCENT } else { ink }, 1.0);
+            }
+            for (k, line) in lines.iter().enumerate() {
+                let tw = text::width(line, style);
+                let base = top + 29.0 * u + k as f32 * line_h + line_h / 2.0 + text::cap_height(style.size) / 2.0;
+                c.text(cx - tw / 2.0, base, line, style, ink, 1.0);
+            }
         }
         if total > room {
             let t0 = tab_top + room * (scroll / total);
@@ -681,19 +788,21 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         }
     }
 
-    // The content beside the column: the rows, then the help (or the values to choose from) over
-    // the foot.
-    c.rect(x0, help_top, fw, help_top + hair, WHITE, LINE);
+    // The content beside the rail: the tab's name, the rows, then the help (or the values to
+    // choose from) over the foot.
+    let (band_l, band_r) = frame.band();
+    c.rect(band_l, help_top, band_r, help_top + hair, WHITE, LINE);
+    if let Some(name) = v.tabs.get(frame.tab) {
+        let style = PAGE_TITLE.at(u);
+        let shown = fit(name, style, text_room);
+        c.text(cpad, body_top + 30.0 * u + text::cap_height(style.size) / 2.0, &shown, style, T1, 1.0);
+    }
 
     // The list: section titles and rows.
-    let label_style = BODY.at(u);
-    let value_style = BODY.at(u);
     let mut row_no = 0usize;
     for (i, line) in v.lines.iter().enumerate() {
         let this_row = row_no;
-        if matches!(line, Line::Row(_)) {
-            row_no += 1;
-        }
+        row_no += span_of(line);
         let Some((y0, y1)) = frame.line_span(i) else { continue };
         match line {
             Line::Section(title) => {
@@ -701,12 +810,13 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 if frame.ys.get(i + 1).is_some_and(|&(_, next)| next - scroll > bottom + 0.5) {
                     continue;
                 }
-                let style = CAPTION.at(u).tracked(0.08);
-                c.text(cpad, y1 - 10.0 * u, &title.to_uppercase(), style, T3, 1.0);
+                let style = SECTION.at(u).tracked(0.08);
+                c.text(cpad, y0 + 7.5 * u + text::cap_height(style.size) / 2.0, &title.to_uppercase(), style, T3, 1.0);
             }
             Line::Row(row) => {
-                let hovered = v.hover == Some(Hit::Row(this_row));
-                draw_row(&mut c, row, i == v.picked, hovered, (y0, y1), (x0, cpad, right), u, label_style, value_style)
+                let hovered = matches!(v.hover, Some(Hit::Row(n)) if n >= this_row && n < row_no);
+                let geo = RowGeo { band: (band_l, band_r), pad: cpad, right, u };
+                draw_row(&mut c, row, i == v.picked, hovered, (y0, y1), &geo, &v.pending);
             }
         }
     }
@@ -720,10 +830,11 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     }
 
     // The help, or the values.
-    let mut hy = help_top + hair + SP4 * u;
+    let mut hy = help_top + hair + 18.0 * u;
     let note_h = if v.note.is_some() { 22.0 * u } else { 0.0 };
     match &v.choosing {
         Some(ch) => {
+            hy = help_top + hair + SP4 * u;
             let cap = CAPTION.at(u).tracked(0.08);
             c.text(cpad, hy + 12.0 * u, &ch.caption.to_uppercase(), cap, T3, 1.0);
             hy += 20.0 * u;
@@ -736,10 +847,10 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 let (y0, y1) = (hy, hy + each);
                 let mid = (y0 + y1) / 2.0;
                 if n == ch.cursor {
-                    c.rounded(x0 + 8.0 * u, y0 + 1.0 * u, fw - 8.0 * u, y1 - 1.0 * u, R1 * u, WHITE, HOVER);
-                    c.rounded(x0 + 8.0 * u, y0 + 8.0 * u, x0 + 11.0 * u, y1 - 8.0 * u, 1.5 * u, ACCENT, 1.0);
+                    c.rounded(band_l, y0 + 1.0 * u, band_r, y1 - 1.0 * u, R2 * u, WHITE, PICKED);
+                    c.crescent(band_l, y0 + 1.0 * u, band_r, y1 - 1.0 * u, R2 * u, (2.0 * u, 0.0), ACCENT, 1.0);
                 } else if v.hover == Some(Hit::Option(n)) {
-                    c.rounded(x0 + 8.0 * u, y0 + 1.0 * u, fw - 8.0 * u, y1 - 1.0 * u, R1 * u, WHITE, HOVER);
+                    c.rounded(band_l, y0 + 1.0 * u, band_r, y1 - 1.0 * u, R2 * u, WHITE, HOVER);
                 }
                 c.ring(cpad + 7.0 * u, mid, 6.0 * u, (1.5 * u).max(1.0), if *current { T1 } else { T3 }, 1.0);
                 if *current {
@@ -752,36 +863,34 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
             }
         }
         None => {
+            // Title, the text under it, what the change does (a dot and its words), the notes.
             let title = fit(&v.help.title, TITLE.at(u), text_room);
-            c.text(cpad, hy + 14.0 * u, &title, TITLE.at(u), T1, 1.0);
-            hy += 26.0 * u;
-            let step = 19.0 * u;
-            let lines = wrap(&v.help.text, SMALL.at(u), text_room);
+            c.text(cpad, hy + 9.0 * u + text::cap_height(TITLE.size * u) / 2.0, &title, TITLE.at(u), T1, 1.0);
+            hy += 18.0 * u + 6.0 * u;
+            let step = 20.25 * u;
+            let lines = wrap(&v.help.text, DESC.at(u), text_room);
             let most = 4usize;
             for (n, l) in lines.iter().enumerate().take(most) {
-                let l = if n + 1 == most && lines.len() > most { fit(&format!("{l} …"), SMALL.at(u), text_room) } else { l.clone() };
-                c.text(cpad, hy + 13.0 * u, &l, SMALL.at(u), T2, 1.0);
+                let l = if n + 1 == most && lines.len() > most { fit(&format!("{l} …"), DESC.at(u), text_room) } else { l.clone() };
+                c.text(cpad, hy + step / 2.0 + text::cap_height(DESC.size * u) / 2.0, &l, DESC.at(u), T2, 1.0);
                 hy += step;
             }
             if !v.help.badges.is_empty() {
-                hy += SP2 * u;
+                hy += 10.0 * u;
                 let style = CAPTION.at(u);
-                let bh = 22.0 * u;
                 let mut x = cpad;
                 for (word, tone) in &v.help.badges {
                     let tw = text::width(word, style);
-                    let bw = tw + 2.0 * SP2 * u + 10.0 * u;
+                    let bw = 6.0 * u + 6.0 * u + tw;
                     if x + bw > right {
                         break;
                     }
-                    let colour = tone_colour(*tone);
-                    let colour = if *tone == Tone::Plain { T2 } else { colour };
-                    c.rounded(x, hy, x + bw, hy + bh, bh / 2.0, colour, 0.14);
-                    c.disc(x + SP2 * u + 3.0 * u, hy + bh / 2.0, 3.0 * u, colour, 1.0);
-                    c.text(x + SP2 * u + 10.0 * u, hy + bh / 2.0 + text::cap_height(style.size) / 2.0, word, style, colour, 1.0);
-                    x += bw + SP2 * u;
+                    let colour = if *tone == Tone::Plain { T2 } else { tone_colour(*tone) };
+                    c.disc(x + 3.0 * u, hy + 7.5 * u, 3.0 * u, colour, 1.0);
+                    c.text(x + 12.0 * u, hy + 7.5 * u + text::cap_height(style.size) / 2.0, word, style, colour, 1.0);
+                    x += bw + 16.0 * u;
                 }
-                hy += bh + SP2 * u;
+                hy += 15.0 * u + 4.0 * u;
             }
             let note_style = Style::new(12.0, Weight::Regular).at(u);
             for note in &v.help.notes {
@@ -825,50 +934,109 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     Some((pw, h, c.finish()))
 }
 
-/// A row of the list between `y0` and `y1`; `x` is where the content's column starts, where its
-/// text starts and where it ends.
-#[allow(clippy::too_many_arguments)]
-fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f32, f32), (column, pad, right): (f32, f32, f32), u: f32, label_style: Style, value_style: Style) {
-    let fw = c.w as f32;
+/// Where a row's parts go.
+struct RowGeo {
+    /// The lit band's left and right edges.
+    band: (f32, f32),
+    /// Where the text starts, and where the controls end.
+    pad: f32,
+    right: f32,
+    u: f32,
+}
+
+/// A row of the list between `y0` and `y1`.
+fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f32, f32), g: &RowGeo, pending: &str) {
+    let RowGeo { band: (bl, br), pad, right, u } = *g;
     let mid = (y0 + y1) / 2.0;
+    let label_style = ROW.at(u);
+    let value_style = ROW.at(u).tabular();
     let base = mid + text::cap_height(label_style.size) / 2.0;
     if picked {
-        c.rounded(column + 8.0 * u, y0 + 2.0 * u, fw - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
-        c.rounded(column + 8.0 * u, y0 + 11.0 * u, column + 11.0 * u, y1 - 11.0 * u, 1.5 * u, ACCENT, 1.0);
+        c.rounded(bl, y0, br, y1, R2 * u, WHITE, PICKED);
+        c.crescent(bl, y0, br, y1, R2 * u, (2.0 * u, 0.0), ACCENT, 1.0);
     } else if hovered {
-        c.rounded(column + 8.0 * u, y0 + 2.0 * u, fw - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
+        c.rounded(bl, y0, br, y1, R2 * u, WHITE, HOVER);
     }
     let label_colour = if row.dim { T3 } else { T1 };
     let value_colour = if row.dim { T3 } else if picked { T1 } else { T2 };
+    let arrows_w = 13.0 * u;
+    let stroke = (1.5 * u).max(1.0);
+    // A change for the next launch says so after the value (before the control, for a switch or
+    // segments).
+    let tag = (row.dot == Some(Tone::Wait) && !pending.is_empty()).then(|| format!("· {}", pending.to_lowercase()));
+    let tag_style = Style::new(11.0, Weight::Regular).at(u);
+    let tag_before = |c: &mut Canvas, end: f32| -> f32 {
+        match &tag {
+            Some(t) => c.text_right(end, mid + text::cap_height(tag_style.size) / 2.0, t, tag_style, WAIT, 1.0) - SP2 * u,
+            None => end,
+        }
+    };
+    // A value as text, between arrows when the row is picked and has several.
+    let as_value = |c: &mut Canvas, many: bool| -> f32 {
+        let arrows = picked && many && !row.dim;
+        let mut end = right;
+        if arrows {
+            c.chevron(right - 2.5 * u, mid, 9.0 * u, true, stroke, T3, 1.0);
+            end = right - arrows_w;
+        }
+        end = tag_before(c, end);
+        let shown = fit(&row.value, value_style, (end - pad) * 0.6);
+        let x0 = c.text_right(end, base, &shown, value_style, value_colour, 1.0);
+        if arrows {
+            c.chevron(x0 - SP2 * u - 2.5 * u, mid, 9.0 * u, false, stroke, T3, 1.0);
+            x0 - arrows_w
+        } else {
+            x0
+        }
+    };
     // The control first, from the right: where the label must end.
     let value_left = match &row.control {
         Control::Switch(on) => {
-            let (tw, th) = (32.0 * u, 18.0 * u);
+            let (tw, th) = (36.0 * u, 20.0 * u);
             let x0 = right - tw;
-            let (track, knob) = if *on { (if row.dim { T3 } else { T1 }, BG) } else { (S4, T3) };
-            c.rounded(x0, mid - th / 2.0, right, mid + th / 2.0, th / 2.0, track, 1.0);
-            let kx = if *on { right - th / 2.0 } else { x0 + th / 2.0 };
-            c.disc(kx, mid, th / 2.0 - 3.0 * u, knob, 1.0);
-            x0
-        }
-        Control::Choice { many } => {
-            let arrows = picked && *many && !row.dim;
-            let end = if arrows { right - 14.0 * u } else { right };
-            let room = (end - pad) * 0.55;
-            let shown = fit(&row.value, value_style, room);
-            let x0 = c.text_right(end, base, &shown, value_style, value_colour, 1.0);
-            if arrows {
-                c.chevron(right - 4.0 * u, mid, 9.0 * u, true, (1.5 * u).max(1.0), T3, 1.0);
-                c.chevron(x0 - 10.0 * u, mid, 9.0 * u, false, (1.5 * u).max(1.0), T3, 1.0);
-                x0 - 14.0 * u
+            if *on {
+                let track = if row.dim { S4 } else { ACCENT };
+                c.rounded(x0, mid - th / 2.0, right, mid + th / 2.0, th / 2.0, track, 1.0);
+                c.rounded_line(x0, mid - th / 2.0, right, mid + th / 2.0, th / 2.0, u.round().max(1.0), WHITE, 0.10);
+                c.disc(right - 3.0 * u - 7.0 * u, mid, 7.0 * u, if row.dim { T2 } else { WHITE }, 1.0);
             } else {
-                x0
+                c.rounded(x0, mid - th / 2.0, right, mid + th / 2.0, th / 2.0, WHITE, PICKED);
+                c.disc(x0 + 3.0 * u + 7.0 * u, mid, 7.0 * u, T2, 1.0);
             }
+            tag_before(c, x0)
         }
+        Control::Segmented { at, cursor, .. } => match segments(row, (y0, y1), pad, right, u) {
+            Some(segs) => {
+                let t = segs.track;
+                // The track: sunk (a dark fill, a light edge outside, a shade along the top).
+                c.rounded_line(t.x0 - u, t.y0 - u, t.x1 + u, t.y1 + u, 11.0 * u, (1.0 * u).max(1.0), WHITE, 0.06);
+                c.rounded(t.x0, t.y0, t.x1, t.y1, 10.0 * u, BLACK, 0.34);
+                c.crescent(t.x0, t.y0, t.x1, t.y1, 10.0 * u, (0.0, 1.5 * u), BLACK, 0.35);
+                let Control::Segmented { options, .. } = &row.control else { unreachable!() };
+                for (k, (cell, name)) in segs.cells.iter().zip(options).enumerate() {
+                    let on = *at == Some(k);
+                    let cursor_here = picked && *cursor == Some(k) && !on;
+                    if on {
+                        c.rounded(cell.x0 - 0.5 * u, cell.y0 + 0.5 * u, cell.x1 + 0.5 * u, cell.y1 + 1.5 * u, 7.5 * u, BLACK, 0.16);
+                        c.rounded(cell.x0, cell.y0 + 1.0 * u, cell.x1, cell.y1 + 1.0 * u, 7.0 * u, BLACK, 0.22);
+                        c.rounded(cell.x0, cell.y0, cell.x1, cell.y1, 7.0 * u, CHIP, 1.0);
+                    } else if cursor_here {
+                        c.rounded(cell.x0, cell.y0, cell.x1, cell.y1, 7.0 * u, WHITE, PICKED);
+                    }
+                    let style = if on { SEGMENT_ON.at(u) } else { SEGMENT.at(u) };
+                    let tw = text::width(name, style);
+                    let ink = if on { CHIP_INK } else if cursor_here { T1 } else { T2 };
+                    c.text((cell.x0 + cell.x1) / 2.0 - tw / 2.0, mid + text::cap_height(style.size) / 2.0, name, style, ink, 1.0);
+                }
+                tag_before(c, t.x0)
+            }
+            None => as_value(c, true),
+        },
+        Control::Choice { many } => as_value(c, *many),
         Control::Swatch { colour } => {
             // The value's name, and the colour itself in a small square before it ("none": a ring).
             let side = 14.0 * u;
-            let end = if picked && !row.dim { right - 14.0 * u } else { right };
+            let end = if picked && !row.dim { right - arrows_w } else { right };
             let shown = fit(&row.value, value_style, (end - pad) * 0.45);
             let tx = c.text_right(end, base, &shown, value_style, value_colour, 1.0);
             let sx1 = tx - SP2 * u;
@@ -881,9 +1049,9 @@ fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f
                 None => c.rounded_line(sx0, mid - side / 2.0, sx1, mid + side / 2.0, 3.0 * u, (1.5 * u).max(1.0), T3, 1.0),
             }
             if picked && !row.dim {
-                c.chevron(right - 4.0 * u, mid, 9.0 * u, true, (1.5 * u).max(1.0), T3, 1.0);
-                c.chevron(sx0 - 10.0 * u, mid, 9.0 * u, false, (1.5 * u).max(1.0), T3, 1.0);
-                sx0 - 14.0 * u
+                c.chevron(right - 2.5 * u, mid, 9.0 * u, true, stroke, T3, 1.0);
+                c.chevron(sx0 - SP2 * u - 2.5 * u, mid, 9.0 * u, false, stroke, T3, 1.0);
+                sx0 - arrows_w
             } else {
                 sx0
             }
@@ -905,16 +1073,16 @@ fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f
             x0
         }
         Control::Info => {
-            let shown = fit(&row.value, value_style, (right - pad) * 0.55);
-            c.text_right(right, base, &shown, value_style, if row.dim { T3 } else { T2 }, 1.0)
+            let end = tag_before(c, right);
+            let shown = fit(&row.value, value_style, (end - pad) * 0.55);
+            c.text_right(end, base, &shown, value_style, if row.dim { T3 } else { T2 }, 1.0)
         }
     };
-    let dot = if row.dot.is_some() { 14.0 * u } else { 0.0 };
+    let dot = if row.dot == Some(Tone::Ok) || row.dot == Some(Tone::Err) || row.dot == Some(Tone::Plain) { 14.0 * u } else { 0.0 };
     let room = (value_left - SP4 * u - pad - dot).max(0.0);
-    let style = if picked { BODY_STRONG.at(u) } else { label_style };
-    let label = fit(&row.label, style, room);
-    let lw = c.text(pad, base, &label, style, label_colour, 1.0);
-    if let Some(tone) = row.dot {
+    let label = fit(&row.label, label_style, room);
+    let lw = c.text(pad, base, &label, label_style, label_colour, 1.0);
+    if let Some(tone) = row.dot.filter(|t| *t != Tone::Wait) {
         c.disc(pad + lw + SP2 * u + 3.0 * u, mid, 3.0 * u, tone_colour(tone), 1.0);
     }
 }
@@ -1029,6 +1197,7 @@ mod tests {
             fps: None,
             paused: None,
             tabs: (0..7).map(|i| format!("Onglet {i}")).collect(),
+            tab_icons: vec![Icon::Graphics, Icon::Advanced, Icon::Controls, Icon::Interface, Icon::Saves, Icon::Music, Icon::Runner],
             tab: 0,
             lines,
             picked: 1,
@@ -1043,6 +1212,7 @@ mod tests {
             text_scale: 1.0,
             hover: None,
             scroll: None,
+            pending: "Next launch".into(),
         }
     }
 
@@ -1231,5 +1401,51 @@ mod tests {
             }
         }
     }
-}
 
+    /// A segmented control's cells are found where they are drawn, a group counts for all its rows,
+    /// and a row whose values do not fit is a plain row.
+    #[test]
+    fn the_pointer_finds_the_segments() {
+        if !text::ready() {
+            return;
+        }
+        let seg = |options: &[&str], span: usize| {
+            Line::Row(Row {
+                label: "Mode".into(),
+                value: options[0].into(),
+                control: Control::Segmented { options: options.iter().map(|s| s.to_string()).collect(), at: Some(0), cursor: None, span },
+                dim: false,
+                dot: None,
+            })
+        };
+        let mut v = view(1);
+        // Lines: section, row 0 (a group of 3 rows), row 3, section, row 4, then a long one.
+        v.lines = vec![
+            Line::Section("A".into()),
+            seg(&["Un", "Deux", "Trois"], 3),
+            row("x"),
+            Line::Section("B".into()),
+            row("y"),
+            seg(&["Une valeur vraiment trop longue", "Une autre valeur longue encore", "Et une troisieme assez longue", "Et la quatrieme valeur", "Cinq"], 1),
+        ];
+        v.picked = 2;
+        let f = Frame::new(&v, OUT.0, OUT.1).unwrap();
+        let Line::Row(group) = &v.lines[1] else { unreachable!() };
+        let (y0, y1) = f.line_span(1).unwrap();
+        let segs = segments(group, (y0, y1), f.cpad, f.right, f.u).expect("three short values fit");
+        for (k, cell) in segs.cells.iter().enumerate() {
+            let at = locate(&v, OUT.0, OUT.1, (cell.x0 + cell.x1) / 2.0, (y0 + y1) / 2.0).unwrap().hit;
+            assert_eq!(at, Some(Hit::Segment(0, k)));
+        }
+        // Beside the cells a group is nothing; the row after it is row 3, then 4.
+        assert_eq!(locate(&v, OUT.0, OUT.1, f.cpad + 20.0, (y0 + y1) / 2.0).unwrap().hit, Some(Hit::Panel));
+        let mid = |i: usize| f.line_span(i).map(|(a, b)| (a + b) / 2.0).unwrap();
+        assert_eq!(locate(&v, OUT.0, OUT.1, f.cpad + 20.0, mid(2)).unwrap().hit, Some(Hit::Row(3)));
+        assert_eq!(locate(&v, OUT.0, OUT.1, f.cpad + 20.0, mid(4)).unwrap().hit, Some(Hit::Row(4)));
+        // Too long to sit side by side: a plain row (its value between arrows).
+        let Line::Row(long) = &v.lines[5] else { unreachable!() };
+        let (a, b) = f.line_span(5).unwrap();
+        assert!(segments(long, (a, b), f.cpad, f.right, f.u).is_none());
+        assert_eq!(locate(&v, OUT.0, OUT.1, f.right - 30.0, (a + b) / 2.0).unwrap().hit, Some(Hit::Row(5)));
+    }
+}

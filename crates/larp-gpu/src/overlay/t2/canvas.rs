@@ -88,6 +88,29 @@ impl Canvas {
         });
     }
 
+    /// What a rounded rectangle covers that the same one moved by `(dx, dy)` does not: a bar along
+    /// the edge it is moved away from (`dx` 2: a 2 pixel bar curving round the left side), as an
+    /// inset edge. Used for the picked row's bar and the segmented control's inner shade.
+    pub fn crescent(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, (dx, dy): (f32, f32), color: Rgb, a: f32) {
+        let r = r.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (hx, hy) = ((x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r);
+        let sdf = move |px: f32, py: f32, cx: f32, cy: f32| {
+            let (qx, qy) = ((px - cx).abs() - hx, (py - cy).abs() - hy);
+            (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
+        };
+        self.shape((x0, y0, x1, y1), color, a, |px, py| sdf(px, py, cx, cy).max(-sdf(px, py, cx + dx, cy + dy)));
+    }
+
+    /// A tab's icon, `size` pixels wide with its top left corner at `(x, y)`.
+    pub fn icon(&mut self, x: f32, y: f32, size: f32, icon: super::icons::Icon, color: Rgb, a: f32) {
+        let mut cover: Vec<(i32, i32, f32)> = Vec::new();
+        super::icons::fill(icon, x, y, size, |px, py, c| cover.push((px, py, c)));
+        for (px, py, c) in cover {
+            self.put(px, py, color, a * c);
+        }
+    }
+
     pub fn disc(&mut self, cx: f32, cy: f32, r: f32, color: Rgb, a: f32) {
         self.shape((cx - r, cy - r, cx + r, cy + r), color, a, |px, py| {
             ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r
