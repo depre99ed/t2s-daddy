@@ -44,6 +44,9 @@ pub(super) enum Step {
     PickRow(usize),
     /// The picked row's value goes on (left button) or back (right button).
     Press(Button),
+    /// The picked row's value `k` of a segmented control is taken (left button); the right
+    /// button steps back as [`Step::Press`] does.
+    Segment(usize, Button),
     /// The value is taken.
     ChooseOption(usize),
     /// A press of the menu's own (`menu::CONFIRM`, `menu::BACK`, `menu::UP`...).
@@ -78,6 +81,7 @@ pub(super) fn click(mode: Mode, hit: Option<Hit>, button: Button) -> Vec<Step> {
         Mode::Browsing => match hit {
             Hit::Tab(n) => vec![Step::OpenTab(n)],
             Hit::Row(n) => vec![Step::PickRow(n), Step::Press(button)],
+            Hit::Segment(n, k) => vec![Step::PickRow(n), Step::Segment(k, button)],
             _ => Vec::new(),
         },
     }
@@ -87,6 +91,8 @@ pub(super) fn click(mode: Mode, hit: Option<Hit>, button: Button) -> Vec<Step> {
 pub(super) fn hover(mode: Mode, hit: Option<Hit>) -> Option<Hit> {
     match (mode, hit?) {
         (Mode::Browsing, h @ (Hit::Tab(_) | Hit::Row(_))) => Some(h),
+        // A value of a segmented control lights its row.
+        (Mode::Browsing, Hit::Segment(n, _)) => Some(Hit::Row(n)),
         (Mode::Choosing, h @ (Hit::Option(_) | Hit::Tab(_))) => Some(h),
         _ => None,
     }
@@ -210,6 +216,8 @@ mod tests {
         assert_eq!(click(Mode::Browsing, Some(Hit::Tab(4)), Button::Right), [Step::OpenTab(4)]);
         assert_eq!(click(Mode::Browsing, Some(Hit::Row(2)), Button::Left), [Step::PickRow(2), Step::Press(Button::Left)]);
         assert_eq!(click(Mode::Browsing, Some(Hit::Row(2)), Button::Right), [Step::PickRow(2), Step::Press(Button::Right)]);
+        assert_eq!(click(Mode::Browsing, Some(Hit::Segment(2, 1)), Button::Left), [Step::PickRow(2), Step::Segment(1, Button::Left)]);
+        assert_eq!(hover(Mode::Browsing, Some(Hit::Segment(2, 1))), Some(Hit::Row(2)));
         for hit in [Some(Hit::Panel), Some(Hit::Yes), Some(Hit::Option(1)), None] {
             assert!(click(Mode::Browsing, hit, Button::Left).is_empty(), "{hit:?}");
         }

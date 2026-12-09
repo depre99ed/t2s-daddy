@@ -112,7 +112,7 @@ const TAB_MUSIC: &str = "t2.tab.music";
 /// Every option is in one place only: the first that names it.
 const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
-        "t2.tab.image",
+        "t2.tab.graphics",
         &[
             ("t2.section.profiles", &["*profiles"]),
             (
@@ -788,7 +788,7 @@ pub(super) fn press_act(item: Item, button: super::pointer::Button) -> u32 {
 /// pressed, a value taken, or a press of the menu's own. The list's own scroll stays through a
 /// click on a row (the row is in sight).
 pub(super) fn pointer_step(s: &mut State, step: super::pointer::Step) {
-    use super::pointer::Step;
+    use super::pointer::{Button, Step};
     let tabs = tabs(s);
     let n = tabs.len();
     s.menu.look.row.resize(n, 0);
@@ -817,6 +817,29 @@ pub(super) fn pointer_step(s: &mut State, step: super::pointer::Step) {
                     s.menu.look.scroll = kept;
                 }
             }
+        }
+        Step::Segment(k, button) => {
+            let Some(&item) = list.get(at) else { return };
+            let kept = s.menu.look.scroll;
+            if let Item::Profile(_) = item {
+                // The profiles are one control, one value each: the value is the profile's row.
+                if button == Button::Left && matches!(list.get(at + k), Some(Item::Profile(_))) {
+                    s.menu.look.row[tab] = at + k;
+                    act_on(s, CONFIRM);
+                }
+            } else if button == Button::Left {
+                if let Some((n, _)) = values_of(s, &item)
+                    && k < n
+                {
+                    set_to(s, item, k);
+                }
+            } else {
+                let act = press_act(item, button);
+                if act != 0 {
+                    act_on(s, act);
+                }
+            }
+            s.menu.look.scroll = kept;
         }
         Step::ChooseOption(i) => {
             if s.menu.look.choosing.is_some() {
@@ -1632,7 +1655,7 @@ mod tests {
         let names: Vec<_> = all.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
-            ["t2.tab.image", "t2.tab.advanced", "look.tab.controls", "t2.tab.interface", "t2.tab.saves", "t2.tab.music", "t2.tab.runner"]
+            ["t2.tab.graphics", "t2.tab.advanced", "look.tab.controls", "t2.tab.interface", "t2.tab.saves", "t2.tab.music", "t2.tab.runner"]
         );
         let sections = |n: usize| -> Vec<&str> { all[n].sections.iter().map(|s| s.title).collect() };
         assert_eq!(
@@ -1738,10 +1761,10 @@ mod tests {
                 .map(|(t, s)| (t, s.title))
                 .expect("placed")
         };
-        assert_eq!(section_of("LARP_DLSS_PRESET"), ("t2.tab.image", "t2.section.dlss"));
-        assert_eq!(section_of("LARP_SHARPENING"), ("t2.tab.image", "t2.section.dlss"));
-        assert_eq!(section_of("LARP_NO_TEARING"), ("t2.tab.image", "t2.section.display"));
-        assert_eq!(section_of("LARP_DLSS_NR_SKIN"), ("t2.tab.image", "t2.section.dlss5"));
+        assert_eq!(section_of("LARP_DLSS_PRESET"), ("t2.tab.graphics", "t2.section.dlss"));
+        assert_eq!(section_of("LARP_SHARPENING"), ("t2.tab.graphics", "t2.section.dlss"));
+        assert_eq!(section_of("LARP_NO_TEARING"), ("t2.tab.graphics", "t2.section.display"));
+        assert_eq!(section_of("LARP_DLSS_NR_SKIN"), ("t2.tab.graphics", "t2.section.dlss5"));
         for key in ["LARP_RADIO_MUSIC", "LARP_RADIO_SOURCE", "LARP_RADIO_VOLUME", "LARP_RADIO_SHUFFLE", "LARP_RADIO_TITLE"] {
             assert_eq!(section_of(key), ("t2.tab.music", "t2.section.music_source"), "{key}");
         }
@@ -1916,6 +1939,40 @@ mod tests {
         // A row that is not there, and a press with no row picked, do nothing.
         pointer_step(&mut s, Step::PickRow(10_000));
         assert_ne!(s.menu.look.row[tab], 10_000);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A value of a segmented control clicked is taken as it is (not the next one), the cursor
+    /// goes to its row, and the list's scroll stays; the right button steps back.
+    #[test]
+    fn a_segment_clicked_takes_its_value() {
+        use super::super::pointer::{Button, Step};
+        let dir = std::env::temp_dir().join(format!("larp-look-segment-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let all = tabs(&s);
+        let tab = all.iter().position(|t| t.name == "t2.tab.interface").expect("the interface tab");
+        let row = rows(&all[tab]).iter().position(|&i| i == Item::Text).expect("the text size's row");
+        pointer_step(&mut s, Step::OpenTab(tab));
+        s.menu.look.scroll = Some(40.0);
+        pointer_step(&mut s, Step::PickRow(row));
+        pointer_step(&mut s, Step::Segment(2, Button::Left));
+        assert_eq!(text_name(&s), "large");
+        assert_eq!(s.menu.look.row[tab], row);
+        assert_eq!(s.menu.look.scroll, Some(40.0));
+        pointer_step(&mut s, Step::Segment(0, Button::Left));
+        assert_eq!(text_name(&s), "small");
+        // A value that is not there is passed over.
+        pointer_step(&mut s, Step::Segment(9, Button::Left));
+        assert_eq!(text_name(&s), "small");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -4,10 +4,11 @@
 //! foot.
 
 use larp_game::settings::When;
+use larp_gpu::overlay::t2::Icon;
 use larp_gpu::overlay::t2::menu::{Choosing, Confirm, Control as T2Control, Device, Help, Key, KeyNames, Line as T2Line, MenuView, Row, Tone};
 
 use super::super::{State, menu};
-use super::{Control, Item, Line, rows, t, tabs};
+use super::{Control, Item, Line, rows, t, tabs, values_of};
 
 /// Shows the menu as it stands in T2's look; false if it cannot be painted.
 pub(super) fn show(s: &State) -> bool {
@@ -76,6 +77,24 @@ fn badges(s: &State, item: Item) -> Vec<(String, Tone)> {
     }
 }
 
+/// A tab's icon, by the message that names it.
+fn icon_of(name: &str) -> Icon {
+    match name {
+        "t2.tab.graphics" => Icon::Graphics,
+        "t2.tab.advanced" => Icon::Advanced,
+        "look.tab.controls" => Icon::Controls,
+        "t2.tab.interface" => Icon::Interface,
+        "t2.tab.saves" => Icon::Saves,
+        "t2.tab.music" => Icon::Music,
+        _ => Icon::Runner,
+    }
+}
+
+/// The values of a row are short enough to sit side by side as a segmented control.
+fn short_values(values: &[String]) -> bool {
+    (2..=5).contains(&values.len()) && values.iter().all(|v| !v.is_empty() && v.chars().count() <= 13)
+}
+
 /// The help's notes without what a badge already says.
 fn notes(s: &State, item: Item, all: &[String]) -> Vec<String> {
     let said: Vec<String> = match item {
@@ -107,7 +126,43 @@ fn menu_view(s: &State) -> MenuView {
     let mut items = list.iter();
     let mut sections = all[tab].sections.iter();
     let mut picked_label = String::new();
+    // Profiles side by side (2 to 5 with short names) are one segmented control standing for
+    // their rows: the first of each such run says how many follow.
+    let view_rows: Vec<(&String, &String)> = view
+        .lines
+        .iter()
+        .filter_map(|l| match l {
+            Line::Row { label, value, .. } => Some((label, value)),
+            Line::Heading => None,
+        })
+        .collect();
+    let mut group_len = vec![0usize; list.len()];
+    let mut i = 0;
+    while i < list.len() {
+        if matches!(list[i], Item::Profile(_)) {
+            let mut j = i;
+            while j < list.len() && matches!(list[j], Item::Profile(_)) {
+                j += 1;
+            }
+            let names: Vec<String> = view_rows[i..j.min(view_rows.len())].iter().map(|r| r.0.clone()).collect();
+            if names.len() == j - i && short_values(&names) {
+                group_len[i] = j - i;
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    // The row number of the line picked (among the rows, not the headings).
+    let picked_row = view.lines[..=view.picked.min(view.lines.len().saturating_sub(1))].iter().filter(|l| matches!(l, Line::Row { .. })).count().saturating_sub(1);
+    let mut row_no = 0usize;
+    // The group being skipped over: its first row's number and its length.
+    let mut group: Option<(usize, usize)> = None;
+    let mut picked_line = 0usize;
     for (n, line) in view.lines.iter().enumerate() {
+        if n == view.picked && matches!(line, Line::Heading) {
+            picked_line = lines.len();
+        }
         match line {
             Line::Heading => {
                 let title = sections.next().map_or("", |sec| t(sec.title));
@@ -115,9 +170,44 @@ fn menu_view(s: &State) -> MenuView {
             }
             Line::Row { label, value, values, control, dim, pending } => {
                 let item = items.next().copied();
-                if n == view.picked {
+                let this_row = row_no;
+                row_no += 1;
+                if this_row == picked_row {
                     picked_label = label.clone();
+                    picked_line = lines.len();
                 }
+                if let Some((first, len)) = group {
+                    if this_row < first + len {
+                        // A member of the group drawn above: the cursor is on its value.
+                        if this_row == picked_row {
+                            picked_line = lines.len() - 1;
+                        }
+                        continue;
+                    }
+                    group = None;
+                }
+                if group_len[this_row] > 1 {
+                    let len = group_len[this_row];
+                    let options: Vec<String> = view_rows[this_row..this_row + len].iter().map(|r| r.0.clone()).collect();
+                    let at = view_rows[this_row..this_row + len].iter().position(|r| *r.1 == t("t2.profile.active"));
+                    let cursor = (this_row..this_row + len).contains(&picked_row).then(|| picked_row - this_row);
+                    group = Some((this_row, len));
+                    lines.push(T2Line::Row(Row {
+                        label: t("t2.profile.group").to_owned(),
+                        value: at.map(|k| options[k].clone()).unwrap_or_default(),
+                        control: T2Control::Segmented { options, at, cursor, span: len },
+                        dim: false,
+                        dot: None,
+                    }));
+                    continue;
+                }
+                // A few short values (display mode, DLSS mode...) sit side by side.
+                let segmented = match item {
+                    Some(it) if matches!(control, Control::Choice) && !*dim && short_values(values) => values_of(s, &it)
+                        .filter(|&(n, _)| n == values.len())
+                        .map(|(_, now)| T2Control::Segmented { options: values.clone(), at: Some(now), cursor: None, span: 1 }),
+                    _ => None,
+                };
                 let (control, value, dot) = match (item, control) {
                     (Some(Item::Profile(_)), _) if value == t("t2.profile.active") => (T2Control::Info, value.clone(), Some(Tone::Ok)),
                     (
@@ -140,6 +230,7 @@ fn menu_view(s: &State) -> MenuView {
                     (Some(Item::SaveLast), _) => (T2Control::Info, value.clone(), None),
                     // Stepped by left and right like the offsets.
                     (Some(Item::StripOpacity), _) => (T2Control::Choice { many: !*dim }, value.clone(), None),
+                    (_, Control::Choice) if segmented.is_some() => (segmented.clone().unwrap_or(T2Control::Info), value.clone(), None),
                     (_, Control::Swatch(colour)) => (T2Control::Swatch { colour: *colour }, value.clone(), None),
                     (_, Control::Switch(on)) => (T2Control::Switch(*on), value.clone(), None),
                     (_, Control::Choice) => (T2Control::Choice { many: values.len() > 1 && !*dim }, value.clone(), None),
@@ -217,15 +308,21 @@ fn menu_view(s: &State) -> MenuView {
             (Key::ResetAll, t("look.foot.reset_all").to_owned()),
         ]
     };
+    // The tabs' keys, once the tab is not being edited.
+    let mut hints = hints;
+    if s.menu.rebind.is_none() && s.menu.typing.is_none() && choosing.is_none() {
+        hints.push((Key::Tabs, t("t2.hint.tabs").to_owned()));
+    }
     MenuView {
         name: larp_gpu::overlay::t2::runner_name(),
         version: larp_gpu::overlay::t2::runner_version(),
         fps: larp_gpu::overlay::perf::recent_fps(1).map(|f| f as f32),
         paused: crate::modules::lifecycle::menu_pauses().then(|| t("t2.paused").to_owned()),
         tabs: all.iter().map(|tb| t(tb.name).to_owned()).collect(),
+        tab_icons: all.iter().map(|tb| icon_of(tb.name)).collect(),
         tab,
         lines,
-        picked: view.picked,
+        picked: picked_line,
         help,
         choosing,
         hints,
@@ -251,6 +348,7 @@ fn menu_view(s: &State) -> MenuView {
         text_scale: view.text,
         hover: s.menu.pointer.hover,
         scroll: s.menu.look.scroll,
+        pending: t("t2.badge.next").to_owned(),
     }
 }
 
