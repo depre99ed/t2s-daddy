@@ -87,6 +87,8 @@ pub fn install_dualsense_triggers() {
 pub fn shutdown() {
     // The save assist's last event (`LARP_SAVE_ASSIST`; nothing without it).
     crate::save_assist::exiting();
+    // The Spotify station: paused, and the app's volume put back (`LARP_SPOTIFY`; nothing without it).
+    crate::radio::shutdown();
     #[cfg(windows)]
     {
         haptics::stop();
@@ -554,16 +556,19 @@ fn the_menu_chord_goes_down_after_its_hold_and_holds_its_buttons_back() {
     assert!(!chord_whole(VIEW | MENU, MENU_CHORD) && !chord_whole(LEFT_SHOULDER | RIGHT_SHOULDER | VIEW, MENU_CHORD));
 }
 
-/// `LARP_RADIO_PROBE=1`: what the pads and the keyboard hold, as the host gave it, for the log
-/// (`crate::radio`). Nothing otherwise.
+/// `LARP_SPOTIFY=1` or `LARP_RADIO_PROBE=1`: what the pads and the keyboard hold, as the host gave
+/// it, for the radio's tracker and the log (`crate::radio`). Nothing otherwise.
 fn radio_probe(pads: &[Option<PadState>; PADS], keys: &[KeyState]) {
-    if !crate::radio::probing() {
+    if !crate::radio::mixer_wanted() {
         return;
     }
     let buttons = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
     let triggers = pads.iter().flatten().fold(0u8, |t, p| t | u8::from(p.left_trigger > 0.5) | u8::from(p.right_trigger > 0.5) << 1);
+    // The largest deflection of each axis over the pads.
+    let axis = |f: fn(&PadState) -> f32| pads.iter().flatten().map(f).fold(0.0f32, |m, v| if v.abs() > m.abs() { v } else { m });
+    let sticks = [axis(|p| p.left_x), axis(|p| p.left_y), axis(|p| p.right_x), axis(|p| p.right_y)];
     let vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
-    crate::radio::probe_input(buttons, triggers, &vks);
+    crate::radio::observe(buttons, triggers, &vks, sticks);
 }
 
 /// `LARP_SPOTIFY=1`: the previous / next station buttons, held back from the title while they
@@ -585,10 +590,10 @@ fn radio_station_keys(mut pads: [Option<PadState>; PADS]) -> [Option<PadState>; 
             pad.buttons &= !hide;
         }
     }
-    if inject != 0 {
-        if let Some(pad) = pads.iter_mut().flatten().next() {
-            pad.buttons |= inject;
-        }
+    if inject != 0
+        && let Some(pad) = pads.iter_mut().flatten().next()
+    {
+        pad.buttons |= inject;
     }
     pads
 }

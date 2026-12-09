@@ -289,8 +289,8 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         experimental: true,
         name: ("Station Spotify", "Spotify station"),
         about: (
-            "Une station de la radio du jeu joue Spotify (l'appli de bureau, installée et connectée) : sa musique est coupée, Spotify joue en voiture et se met en pause en sortant. Appui long (0,5 s) sur radio suivante / précédente : titre suivant / précédent. Sans effet tant que la station n'est pas choisie.",
-            "One of the game's radio stations plays Spotify (the desktop app, installed and signed in): its own music is cut, Spotify plays in a vehicle and pauses when you leave. Long press (0.5 s) on next / previous station: next / previous track. No effect until the station is chosen.",
+            "Une station de la radio du jeu joue Spotify (l'appli de bureau, installée et connectée ; son volume suit la radio : fondu à l'entrée et à la sortie). Sa musique est coupée, Spotify joue en voiture et se met en pause en sortant. Pour choisir la station : en voiture, sur la station, maintiens LB + RB + R3 une seconde. Titre suivant / précédent : liste des stations ouverte (croix gauche tenue), appui long (0,5 s) sur LB / RB ; liste fermée, double appui sur la croix gauche.",
+            "One of the game's radio stations plays Spotify (the desktop app, installed and signed in; its volume follows the radio: fades in and out). The station's own music is cut, Spotify plays in a vehicle and pauses when you leave. To choose the station: in a vehicle, on that station, hold LB + RB + R3 for a second. Next / previous track: with the station list open (d-pad left held), long press (0.5 s) on LB / RB; with it closed, double press on d-pad left.",
         ),
         values: NO_YES,
     },
@@ -317,13 +317,35 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         values: NO_YES,
     },
     RunnerOption {
+        key: "LARP_SPOTIFY_VOLUME",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Spotify : volume", "Spotify: volume"),
+        about: (
+            "Volume de l'appli Spotify (dans le mélangeur de Windows) quand la station joue, de 0 à 100. Remis comme avant en quittant le jeu. Sans effet sans la station Spotify.",
+            "Volume of the Spotify app (in Windows' mixer) while the station plays, from 0 to 100. Put back as it was when the game ends. No effect without the Spotify station.",
+        ),
+        values: &[("", "Par défaut (80)", "Default (80)"), ("100", "100", "100"), ("90", "90", "90"), ("70", "70", "70"), ("60", "60", "60"), ("50", "50", "50"), ("40", "40", "40"), ("30", "30", "30")],
+    },
+    RunnerOption {
+        key: "LARP_SPOTIFY_DUCK",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Spotify : baisse quand le jeu baisse la radio", "Spotify: lower when the game lowers its radio"),
+        about: (
+            "Baisse Spotify quand le jeu baisse le volume de sa radio (un personnage parle, le téléphone sonne). Estimation d'après le niveau de la station, pas vérifiée en jeu. Sans effet sans la station Spotify.",
+            "Lowers Spotify when the game lowers its radio (a character speaks, the phone rings). A guess from the station's level, not verified in play. No effect without the Spotify station.",
+        ),
+        values: NO_YES,
+    },
+    RunnerOption {
         key: "LARP_SPOTIFY_STATION",
         category: Category::Advanced,
         experimental: true,
         name: ("Spotify : station remplacée", "Spotify: replaced station"),
         about: (
-            "Numéro de la station de la radio du jeu qui devient Spotify. Se choisit dans le launcher ; ici, la valeur n'est qu'affichée.",
-            "Number of the game's radio station that becomes Spotify. Chosen in the launcher; here the value is only shown.",
+            "Les groupes du mélangeur du jeu de la station qui devient Spotify. Se règle en jeu (LB + RB + R3 tenus une seconde, en voiture, sur la station) ; ici, la valeur n'est qu'affichée.",
+            "The game's mixer groups of the station that becomes Spotify. Set in play (hold LB + RB + R3 for a second, in a vehicle, on the station); here the value is only shown.",
         ),
         values: &[("", "Pas encore choisie", "Not chosen yet")],
     },

@@ -5,6 +5,9 @@
 //!
 //! Everything blocking (WinRT calls, waiting for the app to start) runs on one thread of ours,
 //! fed by a channel: [`send`] never waits and is safe to call from any thread of the title's.
+//! The same thread turns the app's volume in Windows' mixer (`volume.rs`): it fades in when the
+//! station starts, fades out and only then pauses when it ends, follows a duck, and puts the
+//! volume back when the game ends ([`stop`]).
 //!
 //! What is checked and what is not (see `docs/environment-variables.md`, `LARP_SPOTIFY`):
 //! - the URI conversion and the commands' plan are unit-tested;
@@ -14,9 +17,12 @@
 //!   always for playlists), are NOT verified. After opening the URI the thread therefore checks
 //!   the session's playback state and sends play when it is not playing.
 
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
+
+use super::fader::{Fader, Smoother, volume};
 
 /// What the radio wants played.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,24 +118,55 @@ pub(crate) enum Command {
     Pause,
     Next,
     Previous,
+    /// The game ends: pause, put the volume back, end the thread.
+    Shutdown,
 }
 
 static SENDER: OnceLock<Mutex<Sender<Command>>> = OnceLock::new();
+static DONE: Mutex<Option<Receiver<()>>> = Mutex::new(None);
+/// The duck the radio asks for, as f32 bits (1: none).
+static DUCK: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
-/// Starts the controller's thread (once). Without it [`send`] does nothing.
-pub(crate) fn start() {
+/// Asks for the app's volume to be lowered to `gain` (0 to 1; 1 is none): a character speaks,
+/// the phone rings. Smoothed by the thread.
+pub(crate) fn set_duck(gain: f32) {
+    DUCK.store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+fn duck() -> f32 {
+    f32::from_bits(DUCK.load(Ordering::Relaxed))
+}
+
+/// Starts the controller's thread (once), with the volume the station plays at (0 to 1). Without
+/// it [`send`] does nothing.
+pub(crate) fn start(volume: f32) {
     SENDER.get_or_init(|| {
         let (tx, rx) = channel();
+        let (done_tx, done_rx) = channel();
+        *DONE.lock().unwrap_or_else(PoisonError::into_inner) = Some(done_rx);
         let spawned = std::thread::Builder::new().name("spotify radio".to_owned()).spawn(move || {
             larp_tracy::thread_name("spotify radio");
             crate::modules::placement::background_thread();
-            run(rx);
+            run(rx, volume);
+            let _ = done_tx.send(());
         });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "spotify radio: its thread did not start");
         }
         Mutex::new(tx)
     });
+}
+
+/// The game ends: the app is paused if the station played, its volume is put back; waits for
+/// that (half a second at most). Safe to call more than once.
+pub(crate) fn stop() {
+    if SENDER.get().is_none() {
+        return;
+    }
+    send(Command::Shutdown);
+    if let Some(done) = DONE.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        let _ = done.recv_timeout(Duration::from_millis(700));
+    }
 }
 
 /// Hands a command to the controller's thread; never waits.
@@ -169,24 +206,139 @@ fn plan(memory: &mut Session, command: Command) -> Step {
                 Step::Open { uri, shuffle }
             }
         }
-        Command::Pause => Step::Pause,
+        Command::Pause | Command::Shutdown => Step::Pause,
         Command::Next => Step::Next,
         Command::Previous => Step::Previous,
     }
 }
 
-fn run(rx: Receiver<Command>) {
+/// What the volume does as time passes, apart from the app and the clock: the fade, the duck,
+/// and when the app is paused (once it is quiet).
+#[derive(Debug)]
+pub(crate) struct Control {
+    base: f32,
+    /// The station is wanted now (fading in, or in).
+    want: bool,
+    /// The app plays because of the station, until it has faded out and been paused.
+    active: bool,
+    fader: Fader,
+    duck: Smoother,
+    last: Option<f32>,
+}
+
+/// What [`Control`] asks of the app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Act {
+    Volume(f32),
+    /// It is quiet: pause the app, then put its volume back.
+    PauseApp,
+}
+
+/// A step longer than this (the thread waited for the app to start) is taken as this long: the
+/// fade starts from where it is, it does not jump.
+const LONGEST_STEP: Duration = Duration::from_millis(100);
+
+impl Control {
+    pub(crate) fn new(base: f32) -> Self {
+        Control { base: base.clamp(0.0, 1.0), want: false, active: false, fader: Fader::default(), duck: Smoother::default(), last: None }
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.active
+    }
+
+    /// The station starts (`on`) or ends. Starting from silence the volume is set to 0 first,
+    /// before the app is told to play.
+    pub(crate) fn want(&mut self, on: bool) -> Option<Act> {
+        self.want = on;
+        if on && !self.active {
+            self.active = true;
+            self.fader.set(0.0);
+            self.duck = Smoother::default();
+            self.last = Some(0.0);
+            return Some(Act::Volume(0.0));
+        }
+        None
+    }
+
+    /// Time passes by `dt`; `duck` is the gain asked for (1: none).
+    pub(crate) fn tick(&mut self, dt: Duration, duck: f32) -> Vec<Act> {
+        if !self.active {
+            return Vec::new();
+        }
+        let dt = dt.min(LONGEST_STEP);
+        let level = self.fader.step(dt, self.want);
+        let gain = self.duck.step(dt, if self.want { duck } else { 1.0 });
+        let v = volume(self.base, level, gain);
+        let mut acts = Vec::new();
+        if self.last.is_none_or(|l| (l - v).abs() >= 0.004 || (v == 0.0 && l != 0.0)) {
+            self.last = Some(v);
+            acts.push(Act::Volume(v));
+        }
+        if !self.want && level <= 0.0 {
+            self.active = false;
+            self.last = None;
+            acts.push(Act::PauseApp);
+        }
+        acts
+    }
+}
+
+fn run(rx: Receiver<Command>, base: f32) {
     let mut memory = Session::default();
+    let mut control = Control::new(base);
     #[cfg(windows)]
     let mut app = os::App::new();
-    while let Ok(command) = rx.recv() {
-        // Only the latest of a burst of pauses/plays matters, the track skips each count.
-        let step = plan(&mut memory, command);
-        #[cfg(windows)]
-        app.apply(&step);
-        #[cfg(not(windows))]
-        let _ = step;
+    let mut last = Instant::now();
+    loop {
+        let wait = if control.active() { Duration::from_millis(40) } else { Duration::from_millis(1000) };
+        let command = match rx.recv_timeout(wait) {
+            Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(command) => Some(command),
+            Err(RecvTimeoutError::Timeout) => None,
+        };
+        if let Some(command) = command {
+            // The pause waits for the fade; the others are done now, a play after the volume
+            // is at 0.
+            let step = match &command {
+                Command::Pause => {
+                    control.want(false);
+                    None
+                }
+                Command::Play { .. } => {
+                    #[cfg(windows)]
+                    if let Some(Act::Volume(v)) = control.want(true) {
+                        app.set_volume(v);
+                    }
+                    #[cfg(not(windows))]
+                    control.want(true);
+                    Some(plan(&mut memory, command))
+                }
+                _ => Some(plan(&mut memory, command)),
+            };
+            #[cfg(windows)]
+            if let Some(step) = step {
+                app.apply(&step);
+            }
+            #[cfg(not(windows))]
+            let _ = step;
+        }
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(last);
+        last = now;
+        for act in control.tick(dt, duck()) {
+            match act {
+                #[cfg(windows)]
+                Act::Volume(v) => app.set_volume(v),
+                #[cfg(windows)]
+                Act::PauseApp => app.pause_and_restore(),
+                #[cfg(not(windows))]
+                _ => {}
+            }
+        }
     }
+    #[cfg(windows)]
+    app.stop(control.active());
 }
 
 #[cfg(windows)]
@@ -212,6 +364,7 @@ mod os {
     const PLAY_WAIT: Duration = Duration::from_millis(2500);
 
     pub(super) struct App {
+        mixer: crate::radio::volume::Mixer,
         manager: Option<Manager>,
         /// Whether a pause was asked while the app played, to resume only what we paused.
         we_paused_with_keys: bool,
@@ -222,7 +375,26 @@ mod os {
         pub(super) fn new() -> Self {
             // SAFETY: a thread of ours, once.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-            Self { manager: None, we_paused_with_keys: false, playing_by_keys: false }
+            Self { mixer: crate::radio::volume::Mixer::new(), manager: None, we_paused_with_keys: false, playing_by_keys: false }
+        }
+
+        /// The app's volume in Windows' mixer (nothing before it has an audio session).
+        pub(super) fn set_volume(&mut self, volume: f32) {
+            self.mixer.set(volume);
+        }
+
+        /// The fade is over: pause the app, then give its volume back (it is silent now).
+        pub(super) fn pause_and_restore(&mut self) {
+            self.pause();
+            self.mixer.restore();
+        }
+
+        /// The game ends: pause if the station played, put the volume back.
+        pub(super) fn stop(&mut self, playing: bool) {
+            if playing {
+                self.pause();
+            }
+            self.mixer.restore();
         }
 
         fn manager(&mut self) -> Option<&Manager> {
@@ -270,13 +442,16 @@ mod os {
             tracing::info!(uri, "spotify radio: link opened");
             let until = Instant::now() + SESSION_WAIT;
             let session = loop {
+                // The app's audio session shows when it starts to sound: keep it at 0 from
+                // then on, the fade brings it up.
+                self.mixer.set(0.0);
                 if let Some(s) = self.session() {
                     break Some(s);
                 }
                 if Instant::now() >= until {
                     break None;
                 }
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(Duration::from_millis(100));
             };
             let Some(session) = session else {
                 tracing::warn!("spotify radio: no Spotify media session after opening the link; the media keys will do");
@@ -286,8 +461,10 @@ mod os {
             // The `:play` verb may have started it; if it did not, play.
             let settle = Instant::now() + PLAY_WAIT;
             while Instant::now() < settle && Self::status(&session) != Some(Status::Playing) {
-                std::thread::sleep(Duration::from_millis(250));
+                self.mixer.set(0.0);
+                std::thread::sleep(Duration::from_millis(100));
             }
+            self.mixer.set(0.0);
             if Self::status(&session) != Some(Status::Playing) {
                 tracing::info!("spotify radio: the link did not start the playback, asking to play");
                 let _ = session.TryPlayAsync().and_then(|op| op.join());
@@ -424,5 +601,84 @@ mod tests {
         assert_eq!(plan(&mut memory, Command::Previous), Step::Previous);
         // Another source (the launcher changed it, the game was restarted: not this run) opens it.
         assert!(matches!(plan(&mut memory, play(&playlist())), Step::Open { .. }));
+    }
+
+    const TICK: Duration = Duration::from_millis(40);
+
+    fn volumes(acts: &[Act]) -> Vec<f32> {
+        acts.iter().filter_map(|a| if let Act::Volume(v) = a { Some(*v) } else { None }).collect()
+    }
+
+    #[test]
+    fn the_station_starts_quiet_fades_in_to_the_volume_asked_for_and_stays() {
+        let mut c = Control::new(0.8);
+        assert!(c.tick(TICK, 1.0).is_empty(), "nothing before the station");
+        assert_eq!(c.want(true), Some(Act::Volume(0.0)), "the app is set to 0 before it plays");
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            seen.extend(volumes(&c.tick(TICK, 1.0)));
+        }
+        assert!(seen.windows(2).all(|w| w[1] >= w[0]), "it only rises: {seen:?}");
+        assert!(seen[0] < 0.1 && (seen.last().unwrap() - 0.8).abs() < 1e-6, "{seen:?}");
+        // Steady: no more orders.
+        assert!(c.tick(TICK, 1.0).is_empty());
+        assert!(c.want(true).is_none(), "already in");
+    }
+
+    #[test]
+    fn the_station_fades_out_then_pauses_once_and_hands_the_volume_back() {
+        let mut c = Control::new(0.8);
+        c.want(true);
+        for _ in 0..40 {
+            c.tick(TICK, 1.0);
+        }
+        assert_eq!(c.want(false), None);
+        let mut all = Vec::new();
+        for _ in 0..30 {
+            all.extend(c.tick(TICK, 1.0));
+        }
+        let pauses = all.iter().filter(|a| **a == Act::PauseApp).count();
+        assert_eq!(pauses, 1);
+        assert_eq!(all.last(), Some(&Act::PauseApp), "the pause comes with the volume at 0");
+        assert_eq!(volumes(&all).last().copied(), Some(0.0));
+        assert!(!c.active());
+        assert!(c.tick(TICK, 1.0).is_empty());
+        // A new start begins at 0 again.
+        assert_eq!(c.want(true), Some(Act::Volume(0.0)));
+    }
+
+    #[test]
+    fn leaving_and_coming_back_during_the_fade_turns_from_where_it_is() {
+        let mut c = Control::new(1.0);
+        c.want(true);
+        for _ in 0..40 {
+            c.tick(TICK, 1.0);
+        }
+        c.want(false);
+        let mid = volumes(&c.tick(TICK, 1.0).iter().chain(c.tick(TICK, 1.0).iter()).copied().collect::<Vec<_>>());
+        assert!(mid.last().unwrap() < &1.0);
+        assert_eq!(c.want(true), None, "the app is still playing: no new start");
+        let up = volumes(&c.tick(TICK, 1.0));
+        assert!(up[0] > *mid.last().unwrap());
+        assert!(c.active());
+    }
+
+    #[test]
+    fn a_duck_lowers_the_volume_and_a_long_wait_does_not_jump_the_fade() {
+        let mut c = Control::new(1.0);
+        c.want(true);
+        // The thread waited 20 s for the app to start: the fade starts, it does not jump.
+        let first = volumes(&c.tick(Duration::from_secs(20), 1.0));
+        assert!(first[0] < 0.2, "{first:?}");
+        for _ in 0..40 {
+            c.tick(TICK, 1.0);
+        }
+        let mut last = 1.0;
+        for _ in 0..20 {
+            if let Some(v) = volumes(&c.tick(TICK, 0.25)).last() {
+                last = *v;
+            }
+        }
+        assert!((last - 0.25).abs() < 0.01, "{last}");
     }
 }

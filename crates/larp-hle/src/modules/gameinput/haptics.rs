@@ -227,8 +227,9 @@ unsafe fn pad_haptics_group(base: usize) -> Option<usize> {
 
 /// In front of the mixer's per-group output step.
 unsafe extern "system" fn output_step(group: usize) -> usize {
-    // The radio's probe and its silencing (`crate::radio`): two flags when both are off.
-    if crate::radio::probing() || crate::radio::muted() {
+    // The radio's probe and the Spotify station's silence in the radio's groups
+    // (`crate::radio`): one flag when both are off.
+    if crate::radio::mixer_wanted() {
         // SAFETY: the title's group, on its mixer thread, as below.
         unsafe { radio_step(IMAGE.load(Ordering::Relaxed), group) };
     }
@@ -247,7 +248,8 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
 }
 
 /// The radio's share of a group's output step: which group this is, the loudest sample of its
-/// channels for the probe, and silence in the radio's group when it is muted.
+/// channels (for the radio's tracker and the probe), and the fade of the game's own music in the
+/// groups of the station that Spotify plays.
 ///
 /// # Safety
 /// `group` is a group of the title's mixer, during its output step.
@@ -261,14 +263,16 @@ unsafe fn radio_step(base: usize, group: usize) {
         }
         let count = std::ptr::read_volatile((manager + GROUP_COUNT) as *const u32) as usize;
         let groups = std::ptr::read_volatile((manager + GROUPS) as *const usize);
-        if groups == 0 || group < groups || (group - groups) % GROUP_SIZE != 0 {
+        if groups == 0 || group < groups || !(group - groups).is_multiple_of(GROUP_SIZE) {
             return;
         }
         let index = (group - groups) / GROUP_SIZE;
         if index >= count {
             return;
         }
-        if crate::radio::probing() && !RADIO_DESCRIBED.swap(true, Ordering::Relaxed) {
+        // The groups are made one after the other: describe the mixer once it has them (the
+        // first group's call sees one).
+        if crate::radio::probing() && count >= 8 && !RADIO_DESCRIBED.swap(true, Ordering::Relaxed) {
             let id = base + PAD_HAPTICS_ID;
             let around: Vec<u16> = (-16i32..16)
                 .map(|k| std::ptr::read_volatile((id as isize + 2 * k as isize) as *const u16))
@@ -277,23 +281,38 @@ unsafe fn radio_step(base: usize, group: usize) {
         }
         let channels = (std::ptr::read_volatile((group + GROUP_CHANNELS) as *const u32) as usize).min(16);
         let buffers = (group + GROUP_BUFFERS) as *const *mut f32;
-        let silence = crate::radio::muted() && crate::radio::radio_group().is_some_and(|g| usize::from(g) == index);
         let mut peak = 0f32;
         for c in 0..channels {
             let buffer = std::ptr::read_volatile(buffers.add(c));
             if buffer.is_null() {
                 continue;
             }
-            if silence {
-                std::ptr::write_bytes(buffer, 0, FRAME);
-            } else if crate::radio::probing() {
-                for s in std::slice::from_raw_parts(buffer, FRAME) {
-                    peak = peak.max(s.abs());
+            for s in std::slice::from_raw_parts(buffer, FRAME) {
+                peak = peak.max(s.abs());
+            }
+        }
+        let gain = crate::radio::note_group(index, count, peak);
+        if gain < 1.0 {
+            for c in 0..channels {
+                let buffer = std::ptr::read_volatile(buffers.add(c));
+                if buffer.is_null() {
+                    continue;
+                }
+                if gain <= 0.0 {
+                    std::ptr::write_bytes(buffer, 0, FRAME);
+                } else {
+                    for s in std::slice::from_raw_parts_mut(buffer, FRAME) {
+                        *s *= gain;
+                    }
                 }
             }
         }
-        if crate::radio::probing() {
-            crate::radio::note_group(index, count, peak);
+        if crate::radio::started(index, peak) {
+            // The header and the fields around the sends, as they are when the group starts.
+            let word = |at: usize| std::ptr::read_volatile((group + at) as *const u32);
+            let mut words: Vec<u32> = (0..16).map(|k| word(4 * k)).collect();
+            words.extend((0..20).map(|k| word(GROUP_SENDS - 0x2c + 4 * k)));
+            crate::radio::probe_started(index, peak, &words);
         }
     }
 }

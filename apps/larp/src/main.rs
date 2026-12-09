@@ -216,6 +216,12 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
 }
 
 fn main() -> Result<()> {
+    // The Spotify station's volume helper (`LARP_SPOTIFY=1` starts it): the runner started again
+    // to put the app's volume back should it die. Nothing else runs, nothing is logged.
+    let args: Vec<String> = std::env::args().collect();
+    if larp_hle::radio::restore_helper(&args) {
+        return Ok(());
+    }
     agility::choose();
     larp_core::logging::init();
     larp_tracy::thread_name("larp-main");
