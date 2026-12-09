@@ -289,8 +289,8 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         experimental: true,
         name: ("Radio : ta musique", "Radio: your music"),
         about: (
-            "Remplace la radio du jeu par ta musique (Spotify, ou les fichiers de ton dossier de musique). En voiture, F3 (ou deux appuis courts sur la croix gauche) active / coupe le mode ; LB / RB ou F1 / F2 : titre précédent / suivant. La musique se met en pause en descendant de voiture, en pause, dans les menus et la carte, en cinématique, et quand la radio est éteinte dans le jeu.",
-            "Replaces the game's radio with your music (Spotify, or the files of your music folder). In a vehicle, F3 (or two short presses of d-pad left) turns the mode on and off; LB / RB or F1 / F2: previous / next track. The music pauses when you get out, in pause, menus and the map, in cut scenes, and when the radio is turned off in the game.",
+            "Remplace la radio du jeu par ta musique (Spotify, ou les fichiers de ton dossier de musique). En voiture, F3 (ou deux appuis courts sur la croix bas) active / coupe le mode ; F1 / F2 (ou R3 deux fois / une fois) : titre précédent / suivant. La musique suit le volume de la radio du jeu (elle baisse avec lui pendant les dialogues) et se met en pause en descendant de voiture, en pause, dans les menus et la carte, en cinématique, et quand la radio est éteinte dans le jeu.",
+            "Replaces the game's radio with your music (Spotify, or the files of your music folder). In a vehicle, F3 (or two short presses of d-pad down) turns the mode on and off; F1 / F2 (or R3 twice / once): previous / next track. The music follows the volume of the game's radio (it falls with it during dialogues) and pauses when you get out, in pause, menus and the map, in cut scenes, and when the radio is turned off in the game.",
         ),
         values: NO_YES,
     },
@@ -344,10 +344,10 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         experimental: true,
         name: ("Radio : volume de la musique", "Radio: music volume"),
         about: (
-            "Volume de la musique, de 0 à 100 (Spotify : dans le mélangeur de Windows, remis comme avant en quittant le jeu). Sans effet sans le mode radio.",
-            "Volume of the music, from 0 to 100 (Spotify: in Windows' mixer, put back as it was when the game ends). No effect without the radio mode.",
+            "Volume de base de la musique, de 0 à 100 (Spotify : dans le mélangeur de Windows, jamais le volume général, remis comme avant en quittant le jeu). S'ajoute au suivi du volume de la radio du jeu. Sans effet sans le mode radio.",
+            "Base volume of the music, from 0 to 100 (Spotify: in Windows' mixer, never the general volume, put back as it was when the game ends). Applied on top of the follow of the game's radio. No effect without the radio mode.",
         ),
-        values: &[("", "Par défaut (80)", "Default (80)"), ("100", "100", "100"), ("90", "90", "90"), ("70", "70", "70"), ("60", "60", "60"), ("50", "50", "50"), ("40", "40", "40"), ("30", "30", "30")],
+        values: &[("", "Par défaut (40)", "Default (40)"), ("100", "100", "100"), ("80", "80", "80"), ("60", "60", "60"), ("50", "50", "50"), ("30", "30", "30"), ("20", "20", "20"), ("10", "10", "10")],
     },
     RunnerOption {
         key: "LARP_RADIO_START",
@@ -372,15 +372,48 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         values: &[("", "1", "1")],
     },
     RunnerOption {
-        key: "LARP_RADIO_DUCK",
+        key: "LARP_RADIO_FOLLOW",
         category: Category::Advanced,
         experimental: true,
-        name: ("Radio : baisse quand le jeu baisse la radio", "Radio: lower when the game lowers its radio"),
+        name: ("Radio : suivre le volume de la radio du jeu", "Radio: follow the game's radio volume"),
         about: (
-            "Baisse la musique quand le jeu baisse le volume de sa radio (un personnage parle, le téléphone sonne). Estimation d'après le niveau du groupe de la radio, pas vérifiée en jeu. Sans effet sans le mode radio.",
-            "Lowers the music when the game lowers its radio (a character speaks, the phone rings). A guess from the radio group's level, not verified in play. No effect without the radio mode.",
+            "La musique suit le niveau de la radio du jeu : elle baisse quand le jeu baisse sa radio (dialogue, téléphone, cinématique, sortie de voiture) et remonte avec elle, et le réglage de volume radio du jeu est suivi aussi. Un silence court est une baisse, pas une pause. Non : la musique reste à son volume de base. Sans effet sans le mode radio.",
+            "The music follows the level of the game's radio: it falls when the game lowers its radio (dialogue, phone, cut scene, getting out) and rises with it, and the game's own radio volume setting is followed too. A short silence is a fall, not a pause. No: the music stays at its base volume. No effect without the radio mode.",
         ),
-        values: NO_YES,
+        values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
+    },
+    RunnerOption {
+        key: "LARP_RADIO_PAD_MODE",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Radio : geste manette pour le mode", "Radio: pad gesture for the mode"),
+        about: (
+            "Geste manette qui active / coupe le mode « ta musique » en voiture. Les gestes viennent de guides tiers et sont à confirmer en jeu : en voiture, aucun bouton n'est libre, LB / RB (roue des armes, tir) sont exclus. Un appui bref dure moins de 0,25 s. Se règle aussi dans le launcher (bouton-geste, par exemple dleft-long).",
+            "Pad gesture that turns the \"your music\" mode on and off in a vehicle. The gestures come from third-party guides and are to be confirmed in play: no button is free in a vehicle, LB / RB (weapon wheel, shot) are excluded. A short press is under 0.25 s. Also set in the launcher (button-gesture, for example dleft-long).",
+        ),
+        values: &[("", "Croix bas, double appui", "D-pad down, double press"), ("r3-double", "R3, double appui", "R3, double press"), ("none", "Aucun", "None")],
+    },
+    RunnerOption {
+        key: "LARP_RADIO_PAD_NEXT",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Radio : geste manette titre suivant", "Radio: pad gesture for next track"),
+        about: (
+            "Geste manette pour le titre suivant (mode actif, en voiture). Par défaut R3, un appui bref (décidé 0,3 s après, pour laisser place au double appui). À confirmer en jeu.",
+            "Pad gesture for the next track (mode on, in a vehicle). By default R3, one short press (told 0.3 s later, to leave room for a double press). To be confirmed in play.",
+        ),
+        values: &[("", "R3, un appui bref", "R3, one short press"), ("none", "Aucun", "None")],
+    },
+    RunnerOption {
+        key: "LARP_RADIO_PAD_PREV",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Radio : geste manette titre précédent", "Radio: pad gesture for previous track"),
+        about: (
+            "Geste manette pour le titre précédent (mode actif, en voiture). Par défaut R3, deux appuis brefs. À confirmer en jeu.",
+            "Pad gesture for the previous track (mode on, in a vehicle). By default R3, two short presses. To be confirmed in play.",
+        ),
+        values: &[("", "R3, double appui", "R3, double press"), ("none", "Aucun", "None")],
     },
 ];
 

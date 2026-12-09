@@ -267,7 +267,7 @@ unsafe fn radio_step(base: usize, group: usize) {
             return;
         }
         let index = (group - groups) / GROUP_SIZE;
-        if index >= count {
+        if index >= count || !crate::radio::group_wanted(index) {
             return;
         }
         // The groups are made one after the other: describe the mixer once it has them (the

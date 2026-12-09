@@ -1,6 +1,6 @@
 //! The desktop Spotify app's volume in Windows' mixer (its audio session, `ISimpleAudioVolume`):
-//! the one knob the Spotify station turns to sound like the game's radio (fades, ducks, the
-//! volume asked for). Nothing of Spotify's sound passes through us.
+//! the one knob the music turns to sound like the game's radio (fades, the follow of the game's
+//! radio level, the volume asked for), from the volume thread (`drive.rs`). Nothing of Spotify's sound passes through us.
 //!
 //! The volume is put back as it was when the game ends, by the runner itself and, should it die
 //! without a word (a crash, a kill), by a helper process: the runner starts itself again with
@@ -40,7 +40,10 @@ impl Mixer {
     pub(crate) fn new() -> Self {
         Mixer
     }
-    pub(crate) fn set(&mut self, _volume: f32) {}
+    pub(crate) fn set(&mut self, _volume: f32) -> bool {
+        true
+    }
+    pub(crate) fn refresh(&mut self) {}
     pub(crate) fn restore(&mut self) {}
 }
 #[cfg(not(windows))]
@@ -112,29 +115,39 @@ mod os {
             Mixer { volumes: Vec::new(), found_at: None, original: None, helper_started: false }
         }
 
-        /// Lists the sessions again when it is time (or when none is known and the last look
-        /// was a moment ago).
+        /// Lists the sessions again, at most every 100 ms while none is known (the app makes its
+        /// audio session when it starts to play). Never while one is known: that is
+        /// [`Mixer::refresh`]'s, off the fade.
         fn find(&mut self) {
-            let stale = match self.found_at {
-                None => true,
-                Some(t) => t.elapsed() >= if self.volumes.is_empty() { std::time::Duration::from_millis(250) } else { REFIND },
-            };
-            if !stale {
+            if !self.volumes.is_empty() || self.found_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(100)) {
                 return;
             }
+            self.list();
+        }
+
+        fn list(&mut self) {
             self.found_at = Some(Instant::now());
             if let Some(found) = sessions() {
                 self.volumes = found;
             }
         }
 
+        /// Lists the sessions again (the app may have made more since), when the last look is
+        /// old enough. For a quiet moment, not for the middle of a fade: listing takes a few
+        /// milliseconds.
+        pub(crate) fn refresh(&mut self) {
+            if self.found_at.is_none_or(|t| t.elapsed() >= REFIND) {
+                self.list();
+            }
+        }
+
         /// Sets the app's volume (0 to 1). The first time, the volume it had is kept and the
-        /// helper that puts it back should we die is started. Does nothing while the app has no
-        /// audio session (it makes one when it starts to play).
-        pub(crate) fn set(&mut self, volume: f32) {
+        /// helper that puts it back should we die is started. `false` while the app has no
+        /// audio session (it makes one when it starts to play): nothing was set.
+        pub(crate) fn set(&mut self, volume: f32) -> bool {
             self.find();
             if self.volumes.is_empty() {
-                return;
+                return false;
             }
             if self.original.is_none() {
                 // SAFETY: a live session's volume.
@@ -155,14 +168,23 @@ mod os {
                 // The session is gone (the app was restarted): list again next time.
                 self.volumes.clear();
                 self.found_at = None;
+                return false;
             }
+            true
         }
 
         /// Puts the volume back as it was (when we touched it at all).
         pub(crate) fn restore(&mut self) {
-            if let Some(original) = self.original {
-                self.found_at = None;
-                self.set(original);
+            if let Some(original) = self.original.take() {
+                self.list();
+                self.set_raw(original);
+            }
+        }
+
+        fn set_raw(&mut self, volume: f32) {
+            for v in &self.volumes {
+                // SAFETY: a live session's volume; no event context.
+                let _ = unsafe { v.SetMasterVolume(volume.clamp(0.0, 1.0), std::ptr::null()) };
             }
         }
 
@@ -210,11 +232,9 @@ mod os {
         // or a few seconds have passed.
         let until = Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            mixer.find();
+            mixer.list();
             if !mixer.volumes.is_empty() {
-                mixer.helper_started = true;
-                mixer.original = Some(volume);
-                mixer.set(volume);
+                mixer.set_raw(volume);
                 return;
             }
             if Instant::now() >= until {

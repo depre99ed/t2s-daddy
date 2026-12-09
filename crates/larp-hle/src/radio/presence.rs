@@ -1,6 +1,6 @@
 //! Whether the game's radio plays, as the mixer shows it: the radio's group (1 by default, see
 //! `radio-analyse.md`) sounds steadily in a vehicle while the radio plays, and falls silent when
-//! the radio is turned off or the station list is open. Pure: it is given the group's level of
+//! the radio is turned off for good. Pure: it is given the group's level of
 //! each tick.
 
 use std::time::{Duration, Instant};
@@ -13,8 +13,10 @@ const ON_LEVEL: f32 = 0.0056;
 const OFF_LEVEL: f32 = 0.0025;
 /// The radio must have played this long, steadily, to count as on (a click is not a radio).
 const ON_AFTER: Duration = Duration::from_millis(300);
-/// And be silent this long to count as off (the list's silence, 2.7 s in the logs, is not the radio off).
-const OFF_AFTER: Duration = Duration::from_millis(3000);
+/// And be silent this long to count as off. A dialogue, a call or the station list lowers the
+/// radio for several seconds (7 to 9 s in the logs) and the music only follows it down (`fader.rs`):
+/// only a longer silence is the radio turned off, and pauses the music.
+const OFF_AFTER: Duration = Duration::from_millis(10_000);
 /// A group sounds in a tick when at least this many of its frames did (nine make a tick).
 const MIN_FRAMES: u16 = 2;
 
@@ -118,8 +120,11 @@ mod tests {
         assert!(run(&mut p, t0, 1000, 3700, 0.0006).is_empty());
         assert!(run(&mut p, t0, 3700, 4300, 0.1).is_empty());
         assert!(p.on());
-        // Silent for good: off after 3 s.
-        assert_eq!(run(&mut p, t0, 4300, 8000, 0.0006), vec![(7300, false)]);
+        // A dialogue's fall of 9 s (the log's 18:09:10 to 19) does not end it either.
+        assert!(run(&mut p, t0, 4300, 13_000, 0.0006).is_empty());
+        assert!(run(&mut p, t0, 13_000, 13_300, 0.1).is_empty());
+        // Silent for good: off after 10 s.
+        assert_eq!(run(&mut p, t0, 13_300, 25_000, 0.0006), vec![(23_300, false)]);
     }
 
     #[test]
@@ -191,6 +196,7 @@ mod tests {
         let (mut vehicle, mut e) = (false, 0);
         let (mut playing_ms, mut vehicle_ms) = (0u64, 0u64);
         let mut was = false;
+        let mut normal = crate::radio::fader::Normal::default();
         let mut t = start;
         while t <= end {
             while e < lines.len() && lines[e].0 <= t {
@@ -208,6 +214,19 @@ mod tests {
                 println!("{:02}:{:02}:{:02}.{:03} radio {}", s / 3600, s / 60 % 60, s % 60, t % 1000, if state { "ON" } else { "OFF" });
             }
             let play = vehicle && presence.on();
+            // The music's share of its volume, as the follow gives it, once a second: the normal
+            // level is learned from the log's seconds in a vehicle with the radio on.
+            if vehicle && t % 1000 < 50 {
+                for _ in 0..20 {
+                    normal.step(level, play);
+                }
+                if play {
+                    let reference = normal.db() - crate::radio::fader::KNEE_DB;
+                    let target = crate::radio::fader::follow_target(level, reference);
+                    let s = (t / 1000) % 86400;
+                    println!("{:02}:{:02}:{:02}   g1 {:.0} dB, normal {:.0} dB -> music at {:.0} dB", s / 3600, s / 60 % 60, s % 60, 20.0 * level.max(1e-6).log10(), normal.db(), 20.0 * target.max(1e-6).log10());
+                }
+            }
             if play != was {
                 let s = (t / 1000) % 86400;
                 println!("{:02}:{:02}:{:02}.{:03}   music {}", s / 3600, s / 60 % 60, s % 60, t % 1000, if play { "plays" } else { "pauses" });

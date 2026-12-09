@@ -1,7 +1,7 @@
 //! The player's own music folder (`LARP_MUSIC_DIR`), for those who have no Spotify: the audio
 //! files in it (MP3, FLAC, OGG Vorbis, WAV, M4A / AAC / ALAC) are decoded by symphonia (pure
 //! Rust, MPL-2.0) on a thread of ours and played through the default output of Windows (WASAPI,
-//! shared mode) as any program's sound. The gain is ours (fades, volume, duck are applied to
+//! shared mode) as any program's sound. The gain is ours (fades, volume, the follow of the game's radio are applied to
 //! the samples), nothing is fetched from anywhere: only the files the player put in the folder.
 
 use std::path::{Path, PathBuf};
@@ -202,7 +202,13 @@ impl Player {
         Player { tx, gain, played, done }
     }
 
+    /// The gain the samples are played at, shared with the volume thread (`drive.rs`).
+    pub(crate) fn gain_handle(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.gain)
+    }
+
     /// The gain the samples are played at (0 to 1).
+    #[cfg(test)]
     pub(crate) fn set_gain(&self, gain: f32) {
         self.gain.store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
@@ -401,7 +407,8 @@ mod os {
             let mut frames = vec![[0f32; 2]; size as usize];
             loop {
                 // The commands: wait for one while there is nothing to play.
-                let wait = if paused || track.is_none() { Duration::from_millis(30) } else { Duration::from_millis(4) };
+                // While it plays it wakes 50 times a second to keep about 120 ms in the output.
+                let wait = if paused || track.is_none() { Duration::from_millis(30) } else { Duration::from_millis(15) };
                 let mut cmd = match rx.recv_timeout(wait) {
                     Ok(c) => Some(c),
                     Err(RecvTimeoutError::Timeout) => None,
@@ -451,7 +458,8 @@ mod os {
                     continue;
                 };
                 let padding = client.GetCurrentPadding()?;
-                let room = (size - padding).min(2048) as usize;
+                let fill = ((rate * 0.12) as u32).min(size);
+                let room = fill.saturating_sub(padding).min(2048) as usize;
                 if room < 256 {
                     continue;
                 }

@@ -5,26 +5,36 @@
 //! vehicle code are as before.
 //!
 //! - **The mode** (`LARP_RADIO_START`, on by default): in a vehicle, the key `LARP_RADIO_MODE_KEY`
-//!   (F3) or two short presses of the d-pad's left turn it on and off (a short notice says which).
-//!   On, the game's radio is faded out in its mixer group (`LARP_RADIO_GROUP`, 1: the music of the
-//!   radio sounds there, see `radio-analyse.md`) and the player's music plays instead, with the
-//!   fades of the game's own radio. LB / RB (short press), or the keys `LARP_RADIO_PREV_KEY` (F1)
-//!   and `LARP_RADIO_NEXT_KEY` (F2), skip to the previous / next track; the game changes its
-//!   station beneath, which is silent anyway.
+//!   (F3) or the pad gesture `LARP_RADIO_PAD_MODE` (a double short press of the d-pad's down) turns
+//!   it on and off (a short notice says which). On, the game's radio is faded out in its mixer
+//!   group (`LARP_RADIO_GROUP`, 1: the music of the radio sounds there, see `radio-analyse.md`)
+//!   and the player's music plays instead. The keys `LARP_RADIO_PREV_KEY` (F1) and
+//!   `LARP_RADIO_NEXT_KEY` (F2), or the pad gestures `LARP_RADIO_PAD_PREV` (a double short press
+//!   of R3) and `LARP_RADIO_PAD_NEXT` (a short press of R3), skip to the previous / next track.
+//!   No bumper is ever used: in a vehicle they are the weapon wheel and the shot. The defaults
+//!   come from third-party guides of the controls and are to be confirmed in play. A gesture is
+//!   `<button>-<single|double|long>` or `none`; the title still gets every button as it is.
+//! - **The music follows the game's radio** (`LARP_RADIO_FOLLOW`, on): the volume of the music is
+//!   the game's radio group level, measured before our silence, over a reference of full radio
+//!   (`fader.rs`, -19 dB), smoothed. When the game lowers its radio (a dialogue, the phone, a cut
+//!   scene, getting out) the music slides down with it, and back up; the game's own radio volume
+//!   setting is followed too. A short silence (under 10 s) is a fall, not a pause.
 //! - **Where the music comes from** (`LARP_RADIO_SOURCE`): the desktop Spotify app (`spotify.rs`:
 //!   Windows' media controls, no web API, no capture, no overlay; its sound stays in the app and
-//!   we turn its volume in Windows' mixer, `volume.rs`), or the audio files in `LARP_MUSIC_DIR`
-//!   (`folder.rs`, our own player). `auto`: Spotify when it runs, else the folder. Nothing is ever
-//!   downloaded.
-//! - **When it plays**: in a vehicle, in play, with the game's radio on (its group sounds): leaving
-//!   the vehicle, a pause, the menu, the map, a cut scene, the radio turned off in the game or
-//!   the station list held open end it with a fade out and a pause; it comes back with the
-//!   reason's end.
+//!   we turn its volume in Windows' mixer, `volume.rs`, on the volume thread, `drive.rs`), or the
+//!   audio files in `LARP_MUSIC_DIR` (`folder.rs`, our own player). `auto`: Spotify when it runs,
+//!   else the folder. Nothing is ever downloaded.
+//! - **When it plays**: in a vehicle, in play, with the game's radio on (its group sounds, not
+//!   silent for 10 s): leaving the vehicle, a pause, the menu, the map, a cut scene or the radio
+//!   turned off for good end it with a fade out and a pause; it comes back with the reason's end.
+//! - Off without `LARP_RADIO_MUSIC=1`, and while `LARP_INPUT_SCRIPT` is set (the launcher's
+//!   automatic test): nothing runs, no thread starts.
 //! - `LARP_RADIO_PROBE=1` writes to the log (info, prefix `radio probe:`): the seat, every pad
 //!   button, stick direction and key press with its duration, every second the mixer groups that
-//!   carry sound, when a group of the radio-like kind (13 to 61) starts and stops, and the
-//!   words of a new group's header.
+//!   carry sound, the radio group's level with the music's volume, when a group of the radio-like
+//!   kind (13 to 61) starts and stops, and the words of a new group's header.
 
+mod drive;
 mod fader;
 mod folder;
 mod presence;
@@ -36,7 +46,6 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use fader::DuckGuess;
 use presence::{GROUPS, Presence, Window};
 use spotify::{Command, Settings, Source, SourceKind};
 
@@ -49,9 +58,13 @@ const SETTLE: Duration = Duration::from_millis(250);
 const TICK: Duration = Duration::from_millis(50);
 /// How long the mode's notice shows.
 const NOTICE: Duration = Duration::from_millis(2500);
-/// A tap of a button is at most this long, and the second tap of a pair comes at most this long after.
-const TAP_MAX: Duration = Duration::from_millis(350);
-const TAP_GAP: Duration = Duration::from_millis(450);
+/// A short press is at most this long (a longer one is a hold: the game's own action), and the
+/// second press of a pair comes at most [`TAP_GAP`] after the first is let go. A single press is
+/// told once that wait is over.
+const TAP_MAX: Duration = Duration::from_millis(250);
+const TAP_GAP: Duration = Duration::from_millis(300);
+/// A long press is told once it has lasted this long.
+const LONG_PRESS: Duration = Duration::from_millis(600);
 
 /// The pad's buttons by position (the same bits as the title's input reading; SDL's and
 /// XInput's pads alike, L1 / R1 on a PlayStation pad), with the names the probe prints.
@@ -71,14 +84,14 @@ const BUTTONS: &[(&str, u32)] = &[
     ("L3", 0x1000),
     ("R3", 0x2000),
 ];
-const UP: u32 = 0x40;
-const DOWN: u32 = 0x80;
-const LEFT: u32 = 0x100;
-const LB: u32 = 0x400;
-const RB: u32 = 0x800;
-
-/// A button named in a setting: `LB`, `rb`, `dpad_left`, `L1`...; `None` for anything else.
 #[cfg(test)]
+const UP: u32 = 0x40;
+#[cfg(test)]
+const DOWN: u32 = 0x80;
+#[cfg(test)]
+const LEFT: u32 = 0x100;
+
+/// A button named in a setting: `R3`, `dpad_down`, `a`...; `None` for anything else.
 pub(crate) fn button_bit(name: &str) -> Option<u32> {
     let name = name.trim().to_ascii_uppercase();
     let name = match name.as_str() {
@@ -86,13 +99,118 @@ pub(crate) fn button_bit(name: &str) -> Option<u32> {
         "R1" => "RB",
         "L3" | "LS" | "LEFT_STICK" => "L3",
         "R3" | "RS" | "RIGHT_STICK" => "R3",
-        "DPAD_UP" => "UP",
-        "DPAD_DOWN" => "DOWN",
-        "DPAD_LEFT" => "LEFT",
-        "DPAD_RIGHT" => "RIGHT",
+        "DPAD_UP" | "DUP" => "UP",
+        "DPAD_DOWN" | "DDOWN" => "DOWN",
+        "DPAD_LEFT" | "DLEFT" => "LEFT",
+        "DPAD_RIGHT" | "DRIGHT" => "RIGHT",
+        "BACK" => "VIEW",
+        "START" => "MENU",
         other => other,
     };
     BUTTONS.iter().find(|(n, _)| *n == name).map(|(_, bit)| *bit)
+}
+
+/// What a pad press does, as the title does it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gesture {
+    /// One short press (told after the wait for a second one).
+    Single,
+    /// Two short presses in a row.
+    Double,
+    /// A press held for 0.6 s (told while it is still held).
+    Long,
+}
+
+/// A pad gesture of a setting: `<button>-<single|double|long>`, such as `ddown-double`,
+/// `r3-single`, `dup-long`. Buttons: `dleft`, `dright`, `dup`, `ddown`, `a`, `b`, `x`, `y`, `l3`,
+/// `r3`, `view`, `menu`. The bumpers are refused (the weapon wheel and the shot, in a vehicle).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub bit: u32,
+    pub gesture: Gesture,
+}
+
+impl Binding {
+    /// `Ok(None)` for `none`; `Err` says why a value is refused.
+    pub(crate) fn parse(raw: &str) -> Result<Option<Binding>, &'static str> {
+        let raw = raw.trim().to_ascii_lowercase();
+        if raw == "none" {
+            return Ok(None);
+        }
+        let (button, gesture) = raw.rsplit_once(['-', '+']).ok_or("not <button>-<single|double|long>")?;
+        let gesture = match gesture.trim() {
+            "single" | "tap" | "short" | "simple" => Gesture::Single,
+            "double" | "dbl" => Gesture::Double,
+            "long" | "hold" => Gesture::Long,
+            _ => return Err("the gesture is single, double or long"),
+        };
+        let button = button.trim();
+        if matches!(button, "lb" | "rb" | "l1" | "r1") {
+            return Err("the bumpers are the weapon wheel and the shot in a vehicle");
+        }
+        let bit = button_bit(button).ok_or("unknown button")?;
+        Ok(Some(Binding { bit, gesture }))
+    }
+}
+
+/// Recognises the short presses and the long press of one button (only watched: the title still
+/// gets every press).
+#[derive(Debug, Default)]
+pub(crate) struct Presses {
+    down_at: Option<Instant>,
+    long_told: bool,
+    first_up: Option<Instant>,
+    second: bool,
+}
+
+impl Presses {
+    /// One poll: `down`, the button is held; `Some(gesture)` when one is complete. Out of a
+    /// vehicle or with the mode off (`enabled` false) it forgets what it saw.
+    pub(crate) fn step(&mut self, now: Instant, down: bool, enabled: bool) -> Option<Gesture> {
+        if !enabled {
+            *self = Presses::default();
+            return None;
+        }
+        match (self.down_at, down) {
+            (None, true) => {
+                self.second = self.first_up.is_some_and(|t| now.saturating_duration_since(t) <= TAP_GAP);
+                self.down_at = Some(now);
+                self.long_told = false;
+                None
+            }
+            (Some(t), true) => {
+                if !self.long_told && now.saturating_duration_since(t) >= LONG_PRESS {
+                    self.long_told = true;
+                    self.first_up = None;
+                    self.second = false;
+                    return Some(Gesture::Long);
+                }
+                None
+            }
+            (Some(t), false) => {
+                self.down_at = None;
+                if self.long_told || now.saturating_duration_since(t) > TAP_MAX {
+                    // A hold, not a press: the game's own action.
+                    self.first_up = None;
+                    self.second = false;
+                    return None;
+                }
+                if std::mem::take(&mut self.second) {
+                    self.first_up = None;
+                    return Some(Gesture::Double);
+                }
+                self.first_up = Some(now);
+                None
+            }
+            (None, false) => {
+                if self.first_up.is_some_and(|t| now.saturating_duration_since(t) > TAP_GAP) {
+                    self.first_up = None;
+                    return Some(Gesture::Single);
+                }
+                None
+            }
+        }
+    }
 }
 
 /// The settings, as the environment gives them (the launcher writes them to `launcher.ini`).
@@ -110,10 +228,13 @@ pub(crate) struct Config {
     pub music_dir: PathBuf,
     /// `LARP_RADIO_SHUFFLE=1` (or `LARP_SPOTIFY_SHUFFLE=1`).
     pub shuffle: bool,
-    /// `LARP_RADIO_VOLUME` (or `LARP_SPOTIFY_VOLUME`): 0 to 100, the music's volume (80).
+    /// `LARP_RADIO_VOLUME` (or `LARP_SPOTIFY_VOLUME`): 0 to 100, the music's volume (40), as a fraction.
     pub volume: f32,
-    /// `LARP_RADIO_DUCK=1`: lower the music when the game lowers its radio (a guess, off by default).
-    pub duck: bool,
+    /// `LARP_RADIO_FOLLOW=0` turns the follow of the game's radio level off (on by default).
+    pub follow: bool,
+    /// `LARP_RADIO_REFERENCE_DB`: forces the radio group's level at full radio; `None` (empty): learned
+    /// (`fader::Normal`, -19 to begin with).
+    pub reference_db: Option<f32>,
     /// `LARP_RADIO_GROUP`: the mixer group of the game's radio (1).
     pub group: usize,
     /// `LARP_RADIO_PROBE=1`.
@@ -123,6 +244,11 @@ pub(crate) struct Config {
     pub mode_key: Option<u8>,
     pub next_key: Option<u8>,
     pub prev_key: Option<u8>,
+    /// `LARP_RADIO_PAD_MODE` (`ddown-double`), `LARP_RADIO_PAD_NEXT` (`r3-single`),
+    /// `LARP_RADIO_PAD_PREV` (`r3-double`); `None` for `none`.
+    pub pad_mode: Option<Binding>,
+    pub pad_next: Option<Binding>,
+    pub pad_prev: Option<Binding>,
 }
 
 /// F5 to F12 are the runner's own (the capture, the recorder, the performance panel, the menu,
@@ -135,7 +261,7 @@ fn flag(raw: Option<&str>) -> bool {
     raw.map(str::trim).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("yes"))
 }
 
-const DEFAULT_VOLUME: f32 = 0.8;
+const DEFAULT_VOLUME: f32 = 0.4;
 const DEFAULT_GROUP: usize = 1;
 
 /// `musique` beside the runner.
@@ -168,7 +294,7 @@ impl Config {
             Some(v) => match v.parse::<f32>() {
                 Ok(n) if n.is_finite() => (n / 100.0).clamp(0.0, 1.0),
                 _ => {
-                    tracing::warn!(value = %v, "radio music: the volume is not a number from 0 to 100; 80 is used");
+                    tracing::warn!(value = %v, "radio music: the volume is not a number from 0 to 100; 40 is used");
                     DEFAULT_VOLUME
                 }
             },
@@ -196,20 +322,47 @@ impl Config {
                 },
             }
         };
+        let pad = |name: &str, default: &str| -> Option<Binding> {
+            let parse_default = || Binding::parse(default).ok().flatten();
+            match text(name) {
+                None => parse_default(),
+                Some(v) => match Binding::parse(&v) {
+                    Ok(binding) => binding,
+                    Err(why) => {
+                        tracing::warn!(name, value = %v, default, why, "radio music: not a pad gesture (<button>-<single|double|long>, or none), the default stays");
+                        parse_default()
+                    }
+                },
+            }
+        };
+        let reference_db = match text("LARP_RADIO_REFERENCE_DB").map(|v| v.parse::<f32>()) {
+            None => None,
+            Some(Ok(n)) if n.is_finite() && (-40.0..=0.0).contains(&n) => Some(n),
+            Some(_) => {
+                tracing::warn!("radio music: LARP_RADIO_REFERENCE_DB is not a level from -40 to 0 dB; the level is learned instead");
+                None
+            }
+        };
+        // The launcher's automatic test (a scripted input) must not start the music.
+        let scripted = text("LARP_INPUT_SCRIPT").is_some();
         Config {
-            enabled: flag(get("LARP_RADIO_MUSIC").as_deref()) || flag(get("LARP_SPOTIFY").as_deref()),
+            enabled: !scripted && (flag(get("LARP_RADIO_MUSIC").as_deref()) || flag(get("LARP_SPOTIFY").as_deref())),
             start_on: !text("LARP_RADIO_START").is_some_and(|v| !flag(Some(&v))),
             kind,
             source,
             music_dir: text("LARP_MUSIC_DIR").map_or_else(default_music_dir, PathBuf::from),
             shuffle: flag(either("LARP_RADIO_SHUFFLE", "LARP_SPOTIFY_SHUFFLE").as_deref()),
             volume,
-            duck: flag(either("LARP_RADIO_DUCK", "LARP_SPOTIFY_DUCK").as_deref()),
+            follow: !text("LARP_RADIO_FOLLOW").is_some_and(|v| !flag(Some(&v))),
+            reference_db,
             group,
             probe: flag(get("LARP_RADIO_PROBE").as_deref()),
             mode_key: key("LARP_RADIO_MODE_KEY", "F3"),
             next_key: key("LARP_RADIO_NEXT_KEY", "F2"),
             prev_key: key("LARP_RADIO_PREV_KEY", "F1"),
+            pad_mode: pad("LARP_RADIO_PAD_MODE", "ddown-double"),
+            pad_next: pad("LARP_RADIO_PAD_NEXT", "r3-single"),
+            pad_prev: pad("LARP_RADIO_PAD_PREV", "r3-double"),
         }
     }
 }
@@ -250,7 +403,7 @@ pub(crate) fn mixer_wanted() -> bool {
 static PEAK: [AtomicU32; GROUPS] = [const { AtomicU32::new(0) }; GROUPS];
 /// The frames each group carried sound in since the last tick.
 static FRAMES: [AtomicU32; GROUPS] = [const { AtomicU32::new(0) }; GROUPS];
-/// The gain the game's music is heard at, per group, as f32 bits (1: untouched).
+/// The position of the fade of the game's music, per group, as f32 bits (1: untouched, 0: out).
 static GAIN: [AtomicU32; GROUPS] = [const { AtomicU32::new(0x3f80_0000) }; GROUPS];
 /// The groups the game's music is faded out in (a bit each).
 static MUTE: AtomicU64 = AtomicU64::new(0);
@@ -260,10 +413,17 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 /// How many headers of new groups the probe has written (it stops at a few dozen).
 static DUMPS: AtomicU32 = AtomicU32::new(0);
 const MAX_DUMPS: u32 = 120;
-/// The gain moves this much a frame (about 300 ms from end to end at 187 frames a second).
-const RAMP: f32 = 1.0 / 56.0;
+/// The gain moves this much a frame (about 0.9 s from end to end at 187 frames a second, as long
+/// as the music's own fade in, so that the two cross).
+const RAMP: f32 = 1.0 / 170.0;
 /// A group sounds above this (about -55 dB).
 const SOUND: f32 = 0.0018;
+
+/// Whether the mixer's hook needs to read group `index` at all: the radio's group, or every group
+/// with the probe on (reading the others costs a pass over their buffers).
+pub(crate) fn group_wanted(index: usize) -> bool {
+    CONFIG.get().is_some_and(|c| c.probe || (c.enabled && index == c.group))
+}
 
 /// One group's frame, from the mixer's output step: `index` of `count`, and the loudest sample of
 /// its channels (before anything of ours). Returns the gain the group is to be heard at now
@@ -285,7 +445,8 @@ pub(crate) fn note_group(index: usize, count: usize, peak: f32) -> f32 {
     if next != gain {
         GAIN[index].store(next.to_bits(), Ordering::Relaxed);
     }
-    next
+    // The position is on a straight line, the gain is an equal-power curve of it.
+    if next <= 0.0 || next >= 1.0 { next } else { fader::equal_power(next) }
 }
 
 /// Whether group `index` started to sound with this frame (the probe writes its header then).
@@ -317,87 +478,6 @@ fn take_window() -> Window {
 pub(crate) enum Skip {
     Previous,
     Next,
-}
-
-/// Two short presses of one button in a row: only watched, the title still gets both.
-#[derive(Debug, Default)]
-pub(crate) struct DoubleTap {
-    down_at: Option<Instant>,
-    first_up: Option<Instant>,
-    second: bool,
-}
-
-impl DoubleTap {
-    /// One poll; `true` when the second short press has just been let go (once per pair).
-    pub(crate) fn step(&mut self, now: Instant, down: bool, enabled: bool) -> bool {
-        if !enabled {
-            *self = DoubleTap::default();
-            return false;
-        }
-        match (self.down_at, down) {
-            (None, true) => {
-                self.second = self.first_up.is_some_and(|t| now.saturating_duration_since(t) <= TAP_GAP);
-                self.down_at = Some(now);
-                false
-            }
-            (Some(t), false) => {
-                self.down_at = None;
-                if now.saturating_duration_since(t) > TAP_MAX {
-                    self.first_up = None;
-                    return false;
-                }
-                if self.second {
-                    self.first_up = None;
-                    self.second = false;
-                    return true;
-                }
-                self.first_up = Some(now);
-                false
-            }
-            (None, false) => {
-                if self.first_up.is_some_and(|t| now.saturating_duration_since(t) > TAP_GAP) {
-                    self.first_up = None;
-                }
-                false
-            }
-            (Some(_), true) => false,
-        }
-    }
-}
-
-/// A short press of one button, told when it is let go, unless a button it could be a chord with
-/// (the other bumper, up, down: the menu's and the save's chords) was down during it. Only
-/// watched: the title gets the button as it is.
-#[derive(Debug, Default)]
-pub(crate) struct Tap {
-    down_at: Option<Instant>,
-    chord: bool,
-}
-
-impl Tap {
-    /// One poll: `down`, the button is held; `others`, a button that makes it a chord is.
-    pub(crate) fn step(&mut self, now: Instant, down: bool, others: bool, enabled: bool) -> bool {
-        if !enabled {
-            *self = Tap::default();
-            return false;
-        }
-        match (self.down_at, down) {
-            (None, true) => {
-                self.down_at = Some(now);
-                self.chord = others;
-                false
-            }
-            (Some(_), true) => {
-                self.chord |= others;
-                false
-            }
-            (Some(t), false) => {
-                self.down_at = None;
-                !std::mem::take(&mut self.chord) && now.saturating_duration_since(t) <= TAP_MAX
-            }
-            (None, false) => false,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -443,13 +523,15 @@ struct Core {
     mode: bool,
     presence: Presence,
     vehicle: Gate,
-    duck: DuckGuess,
+    /// The radio group's level over the last 300 ms, and the follow target last handed over.
+    hold: fader::Hold,
+    normal: fader::Normal,
+    follow_sent: f32,
     /// The music plays (the last order sent).
     playing: bool,
     last_tick: Option<Instant>,
-    toggle_tap: DoubleTap,
-    lb: Tap,
-    rb: Tap,
+    /// The pad gestures: mode, next, previous.
+    pads: [Presses; 3],
     keys_down: [bool; 3],
     notice: Option<(u64, Instant)>,
     watch: Watch,
@@ -473,12 +555,12 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> R {
         mode: config().start_on,
         presence: Presence::default(),
         vehicle: Gate::default(),
-        duck: DuckGuess::default(),
+        hold: fader::Hold::default(),
+        normal: fader::Normal::default(),
+        follow_sent: 1.0,
         playing: false,
         last_tick: None,
-        toggle_tap: DoubleTap::default(),
-        lb: Tap::default(),
-        rb: Tap::default(),
+        pads: Default::default(),
         keys_down: [false; 3],
         notice: None,
         watch: Watch { sounding: 0, since: [None; GROUPS], second: vec![(0.0, 0); GROUPS], second_since: None, last_line: String::new() },
@@ -497,34 +579,43 @@ fn in_vehicle() -> bool {
 /// The poll's share while the F10 menu is open: the buttons are the menu's.
 pub(crate) fn idle() {
     with_core(|c| {
-        c.toggle_tap = DoubleTap::default();
-        c.lb = Tap::default();
-        c.rb = Tap::default();
+        c.pads = Default::default();
         c.keys_down = [false; 3];
     });
 }
 
-/// The poll's share (called with the buttons down on all pads, once per poll): two short presses of
-/// the d-pad's left turn the mode on or off, a short press of LB / RB skips a track while it is
-/// on. The pads are not changed: the title gets every button as it is.
+/// The poll's share (called with the buttons down on all pads, once per poll): the pad gestures
+/// of `LARP_RADIO_PAD_MODE` (in a vehicle) and `LARP_RADIO_PAD_NEXT` / `_PREV` (in a vehicle with
+/// the mode on). The pads are not changed: the title gets every button as it is.
 pub(crate) fn filter(held: u32) {
     if !spotify_on() {
         return;
     }
+    let c = config();
+    if c.pad_mode.is_none() && c.pad_next.is_none() && c.pad_prev.is_none() {
+        return;
+    }
     let now = Instant::now();
     let vehicle = in_vehicle();
-    let (toggle, skip) = with_core(|core| {
-        let toggle = core.toggle_tap.step(now, held & LEFT != 0, vehicle);
+    let fired = with_core(|core| {
         let active = core.mode && vehicle;
-        let prev = core.lb.step(now, held & LB != 0, held & (RB | UP | DOWN) != 0, active);
-        let next = core.rb.step(now, held & RB != 0, held & (LB | UP | DOWN) != 0, active);
-        (toggle, if prev { Some(Skip::Previous) } else if next { Some(Skip::Next) } else { None })
+        let mut fired = [false; 3];
+        for (i, (binding, enabled)) in [(c.pad_mode, vehicle), (c.pad_next, active), (c.pad_prev, active)].into_iter().enumerate() {
+            let Some(b) = binding else {
+                core.pads[i] = Presses::default();
+                continue;
+            };
+            fired[i] = core.pads[i].step(now, held & b.bit != 0, enabled) == Some(b.gesture);
+        }
+        fired
     });
-    if toggle {
+    if fired[0] {
         toggle_mode(now);
     }
-    if let Some(which) = skip {
-        skip_track(which);
+    if fired[1] {
+        skip_track(Skip::Next);
+    } else if fired[2] {
+        skip_track(Skip::Previous);
     }
 }
 
@@ -578,6 +669,10 @@ fn toggle_mode(now: Instant) {
         c.mode = !c.mode;
         c.mode
     });
+    if !on {
+        // The app's volume is put back once the music has faded out.
+        spotify::send(Command::Release);
+    }
     let french = larp_core::i18n::language() == "fr";
     tracing::info!(on, "radio music: the mode is {}", if on { "on: the game's radio is replaced by your music" } else { "off: the game's radio" });
     let text = match (on, french) {
@@ -755,11 +850,12 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, want: bool, group:
         if !(text == "all silent" && w.last_line == text) {
             tracing::info!("radio probe: mixer ({} groups) {text}", COUNT.load(Ordering::Relaxed));
             tracing::info!(
-                "radio probe: radio group g{group} {:.0} dB, radio {}, mode {}, music {}",
+                "radio probe: radio group g{group} {:.0} dB, radio {}, mode {}, music {}, volume {:.0} %",
                 20.0 * level.max(1e-6).log10(),
                 if core.presence.on() { "on" } else { "off" },
                 if core.mode { "on" } else { "off" },
-                if want { "plays" } else { "does not" }
+                if want { "plays" } else { "does not" },
+                100.0 * drive::current()
             );
         }
         core.watch.last_line = text;
@@ -804,7 +900,7 @@ pub(crate) fn tick() {
     }
     let vehicle = in_vehicle();
     let window = take_window();
-    let (want, order, flip) = with_core(|core| {
+    let (want, order, flip, follow) = with_core(|core| {
         if let Some((number, _)) = core.notice.filter(|(_, until)| now >= *until) {
             larp_gpu::overlay::t2::notice::hide(number);
             core.notice = None;
@@ -825,14 +921,27 @@ pub(crate) fn tick() {
         }
         let order = (want != core.playing).then_some(want);
         core.playing = want;
-        if c.duck && want {
-            spotify::set_duck(core.duck.step(window.peak[c.group]));
+        // The music follows the game's radio group: its level over the last 300 ms against the
+        // reference of full radio, handed over only when it has moved enough.
+        let follow = if c.follow {
+            let peak = if window.frames[c.group] >= 2 { window.peak[c.group] } else { 0.0 };
+            // The radio's normal level: forced, or learned in a vehicle with the radio on; the
+            // music falls from a little under it.
+            let normal = core.normal.step(peak, in_car && core.presence.on());
+            let reference = c.reference_db.unwrap_or(normal - fader::KNEE_DB);
+            let target = fader::follow_target(core.hold.step(peak), reference);
+            fader::worth_sending(core.follow_sent, target).then(|| {
+                core.follow_sent = target;
+                target
+            })
         } else {
-            core.duck.reset();
-            spotify::set_duck(1.0);
-        }
-        (want, order, flip)
+            None
+        };
+        (want, order, flip, follow)
     });
+    if let Some(target) = follow {
+        drive::set_follow(target);
+    }
     if let Some(on) = flip {
         tracing::info!("radio music: the game's radio is {} (mixer group {})", if on { "on" } else { "off" }, c.group);
     }
@@ -862,12 +971,16 @@ pub fn install() {
             shuffle = c.shuffle,
             volume = c.volume,
             group = c.group,
-            duck = c.duck,
+            follow = c.follow,
+            reference_db = c.reference_db,
             start_on = c.start_on,
             mode_key = ?c.mode_key.map(crate::modules::gameinput::mouse::vk_name),
             next_key = ?c.next_key.map(crate::modules::gameinput::mouse::vk_name),
             prev_key = ?c.prev_key.map(crate::modules::gameinput::mouse::vk_name),
-            "radio music: on. In a vehicle, F3 (or two short presses of d-pad left) turns the game's radio into your music and back; LB / RB or F1 / F2 skip a track"
+            pad_mode = ?c.pad_mode,
+            pad_next = ?c.pad_next,
+            pad_prev = ?c.pad_prev,
+            "radio music: on. In a vehicle, F3 (or two short presses of d-pad down) turns the game's radio into your music and back; F1 / F2 (or R3 pressed twice / once) skip a track"
         );
     }
     if c.probe {
@@ -905,12 +1018,17 @@ mod tests {
     #[test]
     fn nothing_set_means_everything_off() {
         let c = Config::read(env(&[]));
-        assert!(!c.enabled && !c.probe && !c.shuffle && !c.duck);
+        assert!(!c.enabled && !c.probe && !c.shuffle);
         assert!(c.start_on, "the mode is on when the game starts, once the radio mode is asked for");
+        assert!(c.follow, "the music follows the game's radio");
         assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
-        assert_eq!((c.group, c.volume), (1, 0.8));
+        assert_eq!((c.group, c.volume, c.reference_db), (1, 0.4, None));
         assert!(c.music_dir.ends_with("musique"));
         assert_eq!((c.mode_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "F3, F2, F1");
+        let b = |name, gesture| Some(Binding { bit: button_bit(name).unwrap(), gesture });
+        assert_eq!(c.pad_mode, b("DOWN", Gesture::Double));
+        assert_eq!(c.pad_next, b("R3", Gesture::Single));
+        assert_eq!(c.pad_prev, b("R3", Gesture::Double));
     }
 
     #[test]
@@ -922,29 +1040,44 @@ mod tests {
             ("LARP_SPOTIFY_SOURCE", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
             ("LARP_RADIO_SHUFFLE", "1"),
             ("LARP_RADIO_VOLUME", "65"),
-            ("LARP_RADIO_DUCK", "1"),
+            ("LARP_RADIO_FOLLOW", "0"),
+            ("LARP_RADIO_REFERENCE_DB", "-22.5"),
             ("LARP_RADIO_GROUP", "7"),
             ("LARP_RADIO_START", "0"),
             ("LARP_RADIO_PROBE", "1"),
             ("LARP_RADIO_MODE_KEY", "f4"),
             ("LARP_RADIO_NEXT_KEY", "none"),
+            ("LARP_RADIO_PAD_MODE", "dup-long"),
+            ("LARP_RADIO_PAD_NEXT", "DRIGHT-double"),
+            ("LARP_RADIO_PAD_PREV", "none"),
         ]));
-        assert!(c.enabled && c.shuffle && c.probe && c.duck && !c.start_on);
+        assert!(c.enabled && c.shuffle && c.probe && !c.follow && !c.start_on);
         assert_eq!(c.kind, SourceKind::Folder);
         assert_eq!(c.music_dir, PathBuf::from("D:\\Musique perso"));
         assert_eq!(c.source, Source::Context("playlist:37i9dQZF1DXcBWIGoYBM5M".into()));
-        assert_eq!((c.volume, c.group), (0.65, 7));
+        assert_eq!((c.volume, c.group, c.reference_db), (0.65, 7, Some(-22.5)));
         assert_eq!((c.mode_key, c.next_key, c.prev_key), (Some(0x73), None, Some(0x70)));
+        assert_eq!(c.pad_mode, Some(Binding { bit: 0x40, gesture: Gesture::Long }));
+        assert_eq!(c.pad_next, Some(Binding { bit: 0x200, gesture: Gesture::Double }));
+        assert_eq!(c.pad_prev, None);
     }
 
     #[test]
     fn the_older_spotify_names_still_work_and_the_new_ones_win() {
-        let c = Config::read(env(&[("LARP_SPOTIFY", "1"), ("LARP_SPOTIFY_VOLUME", "50"), ("LARP_SPOTIFY_SHUFFLE", "1"), ("LARP_SPOTIFY_DUCK", "1")]));
-        assert!(c.enabled && c.shuffle && c.duck);
+        let c = Config::read(env(&[("LARP_SPOTIFY", "1"), ("LARP_SPOTIFY_VOLUME", "50"), ("LARP_SPOTIFY_SHUFFLE", "1")]));
+        assert!(c.enabled && c.shuffle);
         assert_eq!(c.volume, 0.5);
         let c = Config::read(env(&[("LARP_SPOTIFY_VOLUME", "50"), ("LARP_RADIO_VOLUME", "20")]));
         assert_eq!(c.volume, 0.2);
         assert!(!c.enabled);
+    }
+
+    #[test]
+    fn a_scripted_input_never_starts_the_music() {
+        let c = Config::read(env(&[("LARP_RADIO_MUSIC", "1"), ("LARP_INPUT_SCRIPT", "D:\\test\\script.txt")]));
+        assert!(!c.enabled);
+        // An empty value is not a script.
+        assert!(Config::read(env(&[("LARP_RADIO_MUSIC", "1"), ("LARP_INPUT_SCRIPT", "")])).enabled);
     }
 
     #[test]
@@ -955,17 +1088,36 @@ mod tests {
             ("LARP_RADIO_SOURCE", "youtube"),
             ("LARP_RADIO_GROUP", "64"),
             ("LARP_RADIO_VOLUME", "loud"),
+            ("LARP_RADIO_REFERENCE_DB", "12"),
             ("LARP_RADIO_MODE_KEY", "F10"),
             ("LARP_RADIO_NEXT_KEY", ""),
             ("LARP_RADIO_PREV_KEY", "banana"),
+            ("LARP_RADIO_PAD_MODE", "lb-double"),
+            ("LARP_RADIO_PAD_NEXT", "banana"),
+            ("LARP_RADIO_PAD_PREV", "r3-triple"),
         ]));
         assert!(!c.enabled);
         assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
-        assert_eq!((c.group, c.volume), (1, 0.8));
+        assert_eq!((c.group, c.volume, c.reference_db), (1, 0.4, None));
         assert_eq!((c.mode_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "the runner's F10 and a non-key fall back");
+        let d = Config::read(env(&[]));
+        assert_eq!((c.pad_mode, c.pad_next, c.pad_prev), (d.pad_mode, d.pad_next, d.pad_prev), "a bumper, junk and an unknown gesture: the defaults");
         // Past the ends, the volume stops at them.
         assert_eq!(Config::read(env(&[("LARP_RADIO_VOLUME", "250")])).volume, 1.0);
         assert_eq!(Config::read(env(&[("LARP_RADIO_VOLUME", "-5")])).volume, 0.0);
+    }
+
+    #[test]
+    fn pad_gestures_are_a_button_and_a_gesture_and_the_bumpers_are_refused() {
+        let ok = |t: &str| Binding::parse(t).unwrap().unwrap();
+        assert_eq!(ok("ddown-double"), Binding { bit: DOWN, gesture: Gesture::Double });
+        assert_eq!(ok(" R3-Single "), Binding { bit: 0x2000, gesture: Gesture::Single });
+        assert_eq!(ok("dleft-long"), Binding { bit: LEFT, gesture: Gesture::Long });
+        assert_eq!(ok("dpad_up-tap"), Binding { bit: UP, gesture: Gesture::Single });
+        assert_eq!(Binding::parse("none"), Ok(None));
+        for bad in ["lb-single", "RB-double", "l1-long", "r3", "r3-", "-double", "r3-twice", "nope-single"] {
+            assert!(Binding::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -978,11 +1130,11 @@ mod tests {
 
     #[test]
     fn button_names_come_to_the_titles_bits() {
-        assert_eq!(button_bit("lb"), Some(LB));
+        assert_eq!(button_bit("lb"), Some(0x400));
         assert_eq!(button_bit(" Right "), Some(0x200));
         assert_eq!(button_bit("nope"), None);
         assert_eq!(button_bit("dpad_left"), Some(LEFT));
-        assert_eq!(RB, button_bit("R1").unwrap());
+        assert_eq!(button_bit("R1"), Some(0x800));
         assert_eq!((UP, DOWN), (button_bit("UP").unwrap(), button_bit("DOWN").unwrap()));
     }
 
@@ -990,62 +1142,71 @@ mod tests {
         t0 + Duration::from_millis(ms)
     }
 
-    #[test]
-    fn two_short_presses_in_a_row_fire_once_and_a_hold_or_a_slow_pair_does_not() {
-        let t0 = Instant::now();
-        let mut d = DoubleTap::default();
-        let fired = |d: &mut DoubleTap, ms: u64, down: bool| d.step(at(t0, ms), down, true);
-        // The log's pair: 110 ms down, 90 ms apart.
-        assert!(!fired(&mut d, 0, true));
-        assert!(!fired(&mut d, 110, false));
-        assert!(!fired(&mut d, 200, true));
-        assert!(fired(&mut d, 320, false), "on the second let go");
-        // A third press is the first of the next pair.
-        assert!(!fired(&mut d, 400, true));
-        assert!(!fired(&mut d, 500, false));
-        // Too slow between the two.
-        let mut d = DoubleTap::default();
-        assert!(!fired(&mut d, 0, true));
-        assert!(!fired(&mut d, 100, false));
-        assert!(!fired(&mut d, 700, true));
-        assert!(!fired(&mut d, 800, false));
-        // A hold is not a tap (the list), nor is a tap after one.
-        let mut d = DoubleTap::default();
-        assert!(!fired(&mut d, 0, true));
-        assert!(!fired(&mut d, 900, false));
-        assert!(!fired(&mut d, 1000, true));
-        assert!(!fired(&mut d, 1100, false));
-        // Out of a vehicle it forgets.
-        let mut d = DoubleTap::default();
-        assert!(!d.step(at(t0, 0), true, true));
-        assert!(!d.step(at(t0, 100), false, true));
-        assert!(!d.step(at(t0, 150), true, false));
-        assert!(!d.step(at(t0, 250), false, true), "the first press was forgotten");
+    /// Feeds a press and a release at the given times; the gestures told, with when.
+    fn play(p: &mut Presses, t0: Instant, presses: &[(u64, u64)], until: u64) -> Vec<(u64, Gesture)> {
+        let mut told = Vec::new();
+        let mut t = 0;
+        while t <= until {
+            let down = presses.iter().any(|(from, to)| t >= *from && t < *to);
+            if let Some(g) = p.step(at(t0, t), down, true) {
+                told.push((t, g));
+            }
+            t += 10;
+        }
+        told
     }
 
     #[test]
-    fn a_short_press_of_a_bumper_skips_when_it_is_let_go_and_a_chord_or_a_hold_does_not() {
+    fn a_short_press_is_told_once_the_wait_for_a_second_one_is_over() {
         let t0 = Instant::now();
-        let mut t = Tap::default();
-        // The log's taps: 170 ms.
-        assert!(!t.step(at(t0, 0), true, false, true));
-        assert!(t.step(at(t0, 170), false, false, true));
-        assert!(!t.step(at(t0, 200), false, false, true));
-        // The other bumper (the menu's and the save's chords) during it: nothing, even later.
-        assert!(!t.step(at(t0, 300), true, false, true));
-        assert!(!t.step(at(t0, 330), true, true, true));
-        assert!(!t.step(at(t0, 400), false, false, true));
-        // The other button was down before: a chord too.
-        assert!(!t.step(at(t0, 500), true, true, true));
-        assert!(!t.step(at(t0, 600), false, false, true));
-        // Held long (aiming): nothing.
-        assert!(!t.step(at(t0, 700), true, false, true));
-        assert!(!t.step(at(t0, 1400), false, false, true));
-        // Mode off or out of a vehicle: nothing, and what was pending is forgotten.
-        assert!(!t.step(at(t0, 1500), true, false, true));
-        assert!(!t.step(at(t0, 1550), false, false, false));
-        assert!(!t.step(at(t0, 1600), true, false, false));
-        assert!(!t.step(at(t0, 1650), false, false, true));
+        let mut p = Presses::default();
+        // 170 ms down (the log's taps): single, 300 ms after it is let go.
+        let told = play(&mut p, t0, &[(0, 170)], 1000);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].1, Gesture::Single);
+        assert!((470..=490).contains(&told[0].0), "{told:?}");
+    }
+
+    #[test]
+    fn two_short_presses_in_a_row_are_one_double_and_no_single() {
+        let t0 = Instant::now();
+        let mut p = Presses::default();
+        // The log's pair: 110 ms down, 90 ms apart.
+        let told = play(&mut p, t0, &[(0, 110), (200, 320)], 1500);
+        assert_eq!(told.iter().map(|t| t.1).collect::<Vec<_>>(), vec![Gesture::Double]);
+        assert_eq!(told[0].0, 320, "on the second let go");
+        // A third press is the first of the next pair, and a slow pair is two singles.
+        let mut p = Presses::default();
+        let told = play(&mut p, t0, &[(0, 100), (700, 800)], 1500);
+        assert_eq!(told.iter().map(|t| t.1).collect::<Vec<_>>(), vec![Gesture::Single, Gesture::Single]);
+    }
+
+    #[test]
+    fn a_press_past_250_ms_is_a_hold_and_tells_nothing_but_a_long() {
+        let t0 = Instant::now();
+        let mut p = Presses::default();
+        // 400 ms: the game's own action (R3 held: look behind).
+        assert!(play(&mut p, t0, &[(0, 400)], 1500).is_empty());
+        // A short press right after a hold is a single of its own.
+        let mut p = Presses::default();
+        let told = play(&mut p, t0, &[(0, 900), (1000, 1100)], 2500);
+        assert_eq!(told.iter().map(|t| t.1).collect::<Vec<_>>(), vec![Gesture::Long, Gesture::Single]);
+        assert!((600..=620).contains(&told[0].0), "a long is told while it is held: {told:?}");
+        // A short press and a hold in a row: neither is a double.
+        let mut p = Presses::default();
+        let told = play(&mut p, t0, &[(0, 100), (200, 900)], 2000);
+        assert_eq!(told.iter().map(|t| t.1).collect::<Vec<_>>(), vec![Gesture::Long]);
+    }
+
+    #[test]
+    fn out_of_a_vehicle_or_with_the_mode_off_it_forgets() {
+        let t0 = Instant::now();
+        let mut p = Presses::default();
+        assert_eq!(p.step(at(t0, 0), true, true), None);
+        assert_eq!(p.step(at(t0, 100), false, true), None);
+        assert_eq!(p.step(at(t0, 150), true, false), None);
+        assert_eq!(p.step(at(t0, 250), false, true), None, "the first press was forgotten: nothing is told");
+        assert_eq!(p.step(at(t0, 900), false, true), None);
     }
 
     #[test]
@@ -1091,7 +1252,7 @@ mod tests {
     }
 
     #[test]
-    fn the_games_radio_fades_out_and_back_a_third_of_a_second_either_way() {
+    fn the_games_radio_fades_out_and_back_in_about_a_second_with_an_equal_power_curve() {
         // Group 40 is ours alone in this test (the statics are shared).
         let g = 40usize;
         MUTE.store(0, Ordering::Relaxed);
@@ -1101,25 +1262,25 @@ mod tests {
         let mut last = 1.0;
         loop {
             let gain = note_group(g, 64, 0.1);
-            assert!(gain <= last);
+            assert!(gain <= last && last - gain < 0.02, "{last} -> {gain}: no jump");
             last = gain;
             frames += 1;
             if gain == 0.0 {
                 break;
             }
-            assert!(frames < 200);
+            assert!(frames < 400);
         }
-        assert!((55..=57).contains(&frames), "{frames} frames");
+        assert!((169..=171).contains(&frames), "{frames} frames");
         assert_eq!(note_group(g, 64, 0.1), 0.0, "stays silent");
         MUTE.fetch_and(!(1 << g), Ordering::Relaxed);
         assert!(note_group(g, 64, 0.1) > 0.0 && note_group(g, 64, 0.1) < 0.1);
-        for _ in 0..60 {
+        for _ in 0..180 {
             note_group(g, 64, 0.1);
         }
         assert_eq!(note_group(g, 64, 0.1), 1.0);
         // The peak is counted before the gain, and a group out of range is left alone.
         let w = take_window();
-        assert!(w.peak[g] >= 0.1 && w.frames[g] > 100);
+        assert!(w.peak[g] >= 0.1 && w.frames[g] > 300);
         assert_eq!(note_group(99, 64, 0.5), 1.0);
     }
 }
