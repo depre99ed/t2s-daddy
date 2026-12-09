@@ -259,6 +259,10 @@ pub(crate) struct Config {
     pub ingame: bool,
     /// `LARP_RADIO_PROBE=1`.
     pub probe: bool,
+    /// `LARP_RADIO_PROBE_AB=1` (with the probe): the music is added for 2 s, then left out for 2 s,
+    /// and the levels of every group are told for each phase (does the addition reach the
+    /// parents?).
+    pub probe_ab: bool,
     /// `LARP_RADIO_MODE_KEY` (F3), `LARP_RADIO_NEXT_KEY` (F2), `LARP_RADIO_PREV_KEY` (F1):
     /// virtual keys; `None` for `none`.
     pub mode_key: Option<u8>,
@@ -426,6 +430,7 @@ impl Config {
             group,
             ingame: !text("LARP_RADIO_MUSIC_INGAME").is_some_and(|v| !flag(Some(&v))),
             probe: flag(get("LARP_RADIO_PROBE").as_deref()),
+            probe_ab: flag(get("LARP_RADIO_PROBE_AB").as_deref()),
             mode_key: key("LARP_RADIO_MODE_KEY", "F3"),
             next_key: key("LARP_RADIO_NEXT_KEY", "F2"),
             prev_key: key("LARP_RADIO_PREV_KEY", "F1"),
@@ -460,7 +465,97 @@ pub(crate) fn spotify_on() -> bool {
 
 /// Whether the folder's music is mixed into group `index` (the radio's) by the mixer's hook.
 pub(crate) fn mixes_music(index: usize) -> bool {
-    CONFIG.get().is_some_and(|c| c.enabled && c.ingame && index == c.group)
+    CONFIG.get().is_some_and(|c| c.enabled && c.ingame && index == c.group && (!(c.probe && c.probe_ab) || ADDING.load(Ordering::Relaxed)))
+}
+
+// The probe's view of the mixer's step: the level of each group when the step is entered and
+// when it returns, in two phases (the music added, or left out) with `LARP_RADIO_PROBE_AB=1`.
+
+/// 375 frames are about 2 s.
+const AB_FRAMES: u32 = 375;
+static G1_FRAMES: AtomicU32 = AtomicU32::new(0);
+static ADDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static AB_PRE: [[AtomicU32; GROUPS]; 2] = [const { [const { AtomicU32::new(0) }; GROUPS] }; 2];
+static AB_POST: [[AtomicU32; GROUPS]; 2] = [const { [const { AtomicU32::new(0) }; GROUPS] }; 2];
+static AB_FRAMES_SEEN: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+/// The order the groups are stepped in (the first calls).
+const ORDER_LEN: usize = 140;
+static ORDER: [AtomicU32; ORDER_LEN] = [const { AtomicU32::new(u32::MAX) }; ORDER_LEN];
+static ORDER_N: AtomicUsize = AtomicUsize::new(0);
+static ORDER_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The calls of the radio's group, for the layout dumps.
+static RADIO_CALLS: AtomicU32 = AtomicU32::new(0);
+
+fn phase() -> usize {
+    usize::from(!ADDING.load(Ordering::Relaxed))
+}
+
+/// The radio's group index when the probe is on.
+pub(crate) fn probe_radio_group() -> Option<usize> {
+    CONFIG.get().filter(|c| c.probe).map(|c| c.group)
+}
+
+/// A group's step is entered: its level (before anything of ours).
+pub(crate) fn probe_pre(index: usize, peak: f32) {
+    let Some(c) = CONFIG.get().filter(|c| c.probe) else { return };
+    if index >= GROUPS {
+        return;
+    }
+    let n = ORDER_N.fetch_add(1, Ordering::Relaxed);
+    if n < ORDER_LEN {
+        ORDER[n].store(index as u32, Ordering::Relaxed);
+    }
+    if index == c.group {
+        let frames = G1_FRAMES.fetch_add(1, Ordering::Relaxed);
+        if c.probe_ab {
+            ADDING.store((frames / AB_FRAMES) % 2 == 0, Ordering::Relaxed);
+        }
+        AB_FRAMES_SEEN[phase()].fetch_add(1, Ordering::Relaxed);
+    }
+    if peak.is_finite() {
+        AB_PRE[phase()][index].fetch_max(peak.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// A group's step has returned: its level now.
+pub(crate) fn probe_post(index: usize, peak: f32) {
+    if index < GROUPS && peak.is_finite() {
+        AB_POST[phase()][index].fetch_max(peak.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// Whether the radio group's layout is to be dumped on this call (the 1st, 2nd and 3000th).
+pub(crate) fn probe_layout_due() -> bool {
+    matches!(RADIO_CALLS.fetch_add(1, Ordering::Relaxed) + 1, 1 | 2 | 3000)
+}
+
+/// A line of the probe from the hook.
+pub(crate) fn probe_text(text: &str) {
+    tracing::info!("radio probe: {text}");
+}
+
+fn probe_ab_lines() {
+    let db = |x: f32| 20.0 * x.max(1e-6).log10();
+    for (ph, label) in [(0usize, "music added"), (1, "music left out")] {
+        let frames = AB_FRAMES_SEEN[ph].swap(0, Ordering::Relaxed);
+        if frames == 0 {
+            continue;
+        }
+        let mut parts = Vec::new();
+        for i in 0..GROUPS {
+            let pre = f32::from_bits(AB_PRE[ph][i].swap(0, Ordering::Relaxed));
+            let post = f32::from_bits(AB_POST[ph][i].swap(0, Ordering::Relaxed));
+            if pre > SOUND || post > SOUND {
+                parts.push(format!("g{i} {:.0}/{:.0}", db(pre), db(post)));
+            }
+        }
+        tracing::info!("radio probe: step in/out dB, {label} ({frames} radio frames): {}", if parts.is_empty() { "all silent".to_owned() } else { parts.join(", ") });
+    }
+    let n = ORDER_N.load(Ordering::Relaxed);
+    if n >= ORDER_LEN && !ORDER_TOLD.swap(true, Ordering::Relaxed) {
+        let order: Vec<String> = ORDER.iter().map(|g| g.load(Ordering::Relaxed).to_string()).collect();
+        tracing::info!("radio probe: the groups are stepped in this order: {}", order.join(" "));
+    }
 }
 
 /// From the mixer's output step, in the radio's group once the game's radio has been faded: adds
@@ -1032,6 +1127,7 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, status: &str, c: &
             if let Some(line) = ingame::probe_line() {
                 tracing::info!("{line}");
             }
+            probe_ab_lines();
             tracing::info!(
                 "radio probe: engine {} (g{} {:.0} dB), sidechain {:.0} dB, usual {:.0} dB, duck {:.1} dB, music volume {:.0} % (base {:.0} %)",
                 if c.engine_group.is_none() { "assumed on (no group)" } else if core.engine.on() { "on" } else { "off" },
@@ -1239,6 +1335,7 @@ mod tests {
         assert!(c.start_on, "the mode is on when the game starts, once the radio mode is asked for");
         assert!(!c.follow, "the volume is constant by default");
         assert!(c.ingame, "the folder's music is mixed into the game by default");
+        assert!(!c.probe_ab, "the probe's A/B phases are never on by themselves");
         assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
         assert_eq!((c.group, c.volume, c.reference_db), (1, 0.7, None));
         assert!(c.music_dir.ends_with("musique"));

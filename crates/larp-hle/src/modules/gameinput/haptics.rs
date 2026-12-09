@@ -244,7 +244,96 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
     }
     let original = TRAMPOLINE.load(Ordering::Relaxed);
     // SAFETY: our trampoline executes the displaced prologue and jumps back.
-    unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(usize) -> usize>(original)(group) }
+    let returned = unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(usize) -> usize>(original)(group) };
+    if crate::radio::probing() {
+        // SAFETY: the title's group, on its mixer thread, after the step.
+        unsafe { probe_after(IMAGE.load(Ordering::Relaxed), group) };
+    }
+    returned
+}
+
+/// The group's words as the step is entered (the probe compares them with those after it).
+static SNAP: [AtomicU32; GROUP_SIZE / 4] = [const { AtomicU32::new(0) }; GROUP_SIZE / 4];
+
+/// The index of `group` in the manager, and its channel count and buffer pointers.
+///
+/// # Safety
+/// A group of the title's mixer, during its output step.
+unsafe fn group_index(base: usize, group: usize) -> Option<(usize, usize)> {
+    // SAFETY: globals of the mapped image; the manager's groups are the title's.
+    unsafe {
+        let manager = std::ptr::read_volatile((base + MANAGER) as *const usize);
+        if manager == 0 {
+            return None;
+        }
+        let count = std::ptr::read_volatile((manager + GROUP_COUNT) as *const u32) as usize;
+        let groups = std::ptr::read_volatile((manager + GROUPS) as *const usize);
+        if groups == 0 || group < groups || !(group - groups).is_multiple_of(GROUP_SIZE) {
+            return None;
+        }
+        let index = (group - groups) / GROUP_SIZE;
+        (index < count).then_some((index, std::ptr::read_volatile((group + GROUP_CHANNELS) as *const u32) as usize))
+    }
+}
+
+/// The probe, after the step returned: the group's level now (did the step change what is in
+/// its buffers?), and, for the radio's group, which words of its header the step changed and
+/// where its channel pointers are.
+///
+/// # Safety
+/// `group` is a group of the title's mixer, just after its output step.
+unsafe fn probe_after(base: usize, group: usize) {
+    // SAFETY: the group's own memory (GROUP_SIZE bytes) and its buffers (FRAME floats each).
+    unsafe {
+        let Some((index, channels)) = group_index(base, group) else { return };
+        let buffers = (group + GROUP_BUFFERS) as *const *mut f32;
+        let mut peak = 0f32;
+        for c in 0..channels.min(16) {
+            let buffer = std::ptr::read_volatile(buffers.add(c));
+            if !buffer.is_null() {
+                for s in std::slice::from_raw_parts(buffer, FRAME) {
+                    peak = peak.max(s.abs());
+                }
+            }
+        }
+        crate::radio::probe_post(index, peak);
+        if crate::radio::probe_radio_group() == Some(index) && crate::radio::probe_layout_due() {
+            let pointers: Vec<String> = (0..8)
+                .map(|k| {
+                    let p = std::ptr::read_volatile(buffers.add(k)) as usize;
+                    if p == 0 {
+                        "null".to_owned()
+                    } else if k < channels.min(16) {
+                        format!("{p:#x}(first {:.4})", std::ptr::read_volatile(p as *const f32))
+                    } else {
+                        format!("{p:#x}")
+                    }
+                })
+                .collect();
+            let mut changed = Vec::new();
+            for k in 0..GROUP_SIZE / 4 {
+                let now = std::ptr::read_volatile((group + 4 * k) as *const u32);
+                let before = SNAP[k].load(Ordering::Relaxed);
+                if now != before {
+                    changed.push(format!("+{:#x}: {before:08x} -> {now:08x}", 4 * k));
+                }
+            }
+            let word = |at: usize| std::ptr::read_volatile((group + at) as *const u32);
+            let tail: Vec<String> = (0..32).map(|k| format!("{:08x}", word(0x7a0 + 4 * k))).collect();
+            let pre: Vec<String> = (0..4).map(|k| format!("{:08x}", word(0x660 + 4 * k))).collect();
+            crate::radio::probe_text(&format!(
+                "group g{index} layout: channels {channels}, pointers of channels 0..7 [{}], words +0x660 [{}], words +0x7a0..+0x820 [{}]",
+                pointers.join(", "),
+                pre.join(" "),
+                tail.join(" ")
+            ));
+            crate::radio::probe_text(&format!(
+                "group g{index}: the step changed {} word(s) of its header: {}",
+                changed.len(),
+                if changed.is_empty() { "none".to_owned() } else { changed.join("; ") }
+            ));
+        }
+    }
 }
 
 /// The radio's share of a group's output step: which group this is, the loudest sample of its
@@ -292,6 +381,14 @@ unsafe fn radio_step(base: usize, group: usize) {
             }
         }
         let gain = crate::radio::note_group(index, count, peak);
+        if crate::radio::probing() {
+            crate::radio::probe_pre(index, peak);
+            if crate::radio::probe_radio_group() == Some(index) {
+                for k in 0..GROUP_SIZE / 4 {
+                    SNAP[k].store(std::ptr::read_volatile((group + 4 * k) as *const u32), Ordering::Relaxed);
+                }
+            }
+        }
         if gain < 1.0 {
             for c in 0..channels {
                 let buffer = std::ptr::read_volatile(buffers.add(c));
