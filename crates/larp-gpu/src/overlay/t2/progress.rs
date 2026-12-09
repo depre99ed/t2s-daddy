@@ -49,6 +49,45 @@ pub(crate) fn show(title: &str, made: u64, of: u64) {
     super::super::show_at_top_painted(Arc::new(move |w, h| paint(&title, made, of, w, h)));
 }
 
+/// The discreet indicator for `percent` done under `title`, for an output `w` x `h`: one small
+/// pill, a dot in the waiting colour (something is being made) and the words, no bar.
+pub(crate) fn paint_discreet(title: &str, percent: u32, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+    if w < 64 || h < 64 || !text::ready() {
+        return None;
+    }
+    let u = h as f32 / 1080.0;
+    let style = SMALL.at(u);
+    let pad = SP3 * u;
+    let dot = 6.0 * u;
+    let words = format!("{title} · {} %", percent.min(100));
+    let shown = fit(&words, style, w as f32 * 0.4);
+    let bw = (2.0 * pad + dot + SP2 * u + text::width(&shown, style)).ceil();
+    let bh = (30.0 * u).round();
+    let mut c = Canvas::new(bw as u32, bh as u32);
+    c.rounded(0.0, 0.0, bw, bh, bh / 2.0, S1, 0.86);
+    c.rounded_line(0.0, 0.0, bw, bh, bh / 2.0, u.round().max(1.0), WHITE, LINE);
+    let mid = bh / 2.0;
+    c.disc(pad + dot / 2.0, mid, dot / 2.0, WAIT, 1.0);
+    c.text(pad + dot + SP2 * u, mid + text::cap_height(style.size) / 2.0, &shown, style, T2, 1.0);
+    Some((c.w, c.h, c.finish()))
+}
+
+/// Shows the discreet indicator in the bottom right corner from the next present on.
+pub(crate) fn show_discreet(title: &str, percent: u32) {
+    let title = title.to_owned();
+    super::super::show_indicator_painted(Arc::new(move |w, h| paint_discreet(&title, percent, w, h)));
+}
+
+#[cfg(test)]
+#[test]
+fn the_discreet_indicator_is_small_and_has_no_bar() {
+    let (w, h, px) = paint_discreet("Compilation des pipelines", 54, 1920, 1080).expect("painted");
+    assert_eq!(px.len(), (w * h) as usize);
+    assert!(w < 420 && h <= 32, "{w}x{h}: smaller than the card");
+    assert!(px.iter().any(|p| p[3] > 200));
+    assert!(paint_discreet("x", 400, 1280, 720).is_some(), "a count past 100 is held at 100");
+}
+
 #[cfg(test)]
 #[test]
 fn the_progress_card_paints_and_fits_a_long_title() {

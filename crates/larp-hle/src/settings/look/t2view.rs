@@ -249,6 +249,8 @@ fn menu_view(s: &State) -> MenuView {
         }),
         see: view.see,
         text_scale: view.text,
+        hover: s.menu.pointer.hover,
+        scroll: s.menu.look.scroll,
     }
 }
 

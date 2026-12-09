@@ -1293,6 +1293,55 @@ fn finished() {
     }
 }
 
+/// How the pipelines' progress shows while the player plays (`LARP_PIPELINE_PROGRESS`); the
+/// preparation screen, while the title is held, is always the full card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProgressView {
+    /// Empty: a small indicator in a corner, no bar.
+    Discreet,
+    /// `full`: the card with its bar, at the top.
+    Full,
+    /// `off`: nothing.
+    Off,
+}
+
+impl ProgressView {
+    pub(crate) fn parse(raw: Option<&str>) -> ProgressView {
+        match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("full" | "shown" | "all") => ProgressView::Full,
+            Some("off" | "0" | "none" | "hidden" | "false" | "no") => ProgressView::Off,
+            _ => ProgressView::Discreet,
+        }
+    }
+}
+
+/// What the progress puts on screen: the card at the top, or the corner's indicator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProgressShown {
+    Card,
+    Indicator,
+}
+
+/// What to show for a batch: the card while the title is held (the preparation screen), else what
+/// the player chose; `None`: nothing.
+fn progress_shown(hold: bool, view: ProgressView) -> Option<ProgressShown> {
+    if hold {
+        return Some(ProgressShown::Card);
+    }
+    match view {
+        ProgressView::Full => Some(ProgressShown::Card),
+        ProgressView::Discreet => Some(ProgressShown::Indicator),
+        ProgressView::Off => None,
+    }
+}
+
+fn hide_progress(kind: ProgressShown) {
+    match kind {
+        ProgressShown::Card => crate::overlay::hide_top(),
+        ProgressShown::Indicator => crate::overlay::hide_indicator(),
+    }
+}
+
 /// Starts the thread that shows the queue's progress across the top of
 /// the picture while pipelines are being made, a bar and "made / of" for
 /// the batch since the queue was last empty (while the title is held, and
@@ -1307,7 +1356,8 @@ fn progress() {
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
         let mut batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
-        let mut shown: Option<(u64, u64, bool)> = None;
+        let mut shown: Option<(u64, u64, bool, ProgressShown)> = None;
+        let view = ProgressView::parse(std::env::var("LARP_PIPELINE_PROGRESS").ok().as_deref());
         let mut last_commit_sample = Instant::now();
         let mut commit_warning_active = false;
         loop {
@@ -1356,18 +1406,40 @@ fn progress() {
                     batch_from = FINISHED.load(Ordering::Relaxed);
                     batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
                     batch_loaded_from = super::blobs::LOADED.load(Ordering::Relaxed);
-                    if shown.take().is_some() {
-                        crate::overlay::hide_top();
+                    if let Some((.., kind)) = shown.take() {
+                        hide_progress(kind);
                     }
                     continue;
                 }
             } else {
                 empty_since = None;
             }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of, loading_cache)) {
-                shown = Some((made, of, loading_cache));
-                let key = if loading_cache { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" };
-                crate::overlay::t2::progress::show(larp_core::i18n::text(key), made, of);
+            if hold || of >= SHOWN_FROM {
+                match progress_shown(hold, view) {
+                    Some(kind) => {
+                        // The indicator has no count to repaint for: only a whole percent.
+                        let (a, b) = if kind == ProgressShown::Indicator { (if of == 0 { 100 } else { made * 100 / of }, 100) } else { (made, of) };
+                        if shown != Some((a, b, loading_cache, kind)) {
+                            if let Some((.., before)) = shown
+                                && before != kind
+                            {
+                                hide_progress(before);
+                            }
+                            shown = Some((a, b, loading_cache, kind));
+                            let key = if loading_cache { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" };
+                            let title = larp_core::i18n::text(key);
+                            match kind {
+                                ProgressShown::Card => crate::overlay::t2::progress::show(title, made, of),
+                                ProgressShown::Indicator => crate::overlay::t2::progress::show_discreet(title, a as u32),
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some((.., kind)) = shown.take() {
+                            hide_progress(kind);
+                        }
+                    }
+                }
             }
         }
     });
@@ -1942,6 +2014,24 @@ fn flushed(queued: u64, waited: Duration, limit: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LARP_PIPELINE_PROGRESS`: empty (or anything unknown) is the discreet indicator, `full` the
+    /// card, `off` nothing; the preparation screen (the title held) is the card whatever it says.
+    #[test]
+    fn the_progress_shows_as_the_player_chose_and_the_preparation_screen_always_does() {
+        assert_eq!(ProgressView::parse(None), ProgressView::Discreet);
+        assert_eq!(ProgressView::parse(Some("")), ProgressView::Discreet);
+        assert_eq!(ProgressView::parse(Some("banana")), ProgressView::Discreet);
+        assert_eq!(ProgressView::parse(Some(" FULL ")), ProgressView::Full);
+        assert_eq!(ProgressView::parse(Some("off")), ProgressView::Off);
+        assert_eq!(ProgressView::parse(Some("0")), ProgressView::Off);
+        for view in [ProgressView::Discreet, ProgressView::Full, ProgressView::Off] {
+            assert_eq!(progress_shown(true, view), Some(ProgressShown::Card), "{view:?} while held");
+        }
+        assert_eq!(progress_shown(false, ProgressView::Discreet), Some(ProgressShown::Indicator));
+        assert_eq!(progress_shown(false, ProgressView::Full), Some(ProgressShown::Card));
+        assert_eq!(progress_shown(false, ProgressView::Off), None);
+    }
 
     #[test]
     fn commit_headroom_saturates_at_zero() {

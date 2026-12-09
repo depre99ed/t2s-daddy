@@ -26,16 +26,19 @@ use std::time::{Duration, Instant};
 /// A place a picture is drawn at, each with a picture of its own: the menu's against the right
 /// edge ([`show_side`]), the performance strip's place ([`show_painted_in_corner`]: a corner,
 /// the middle of an edge or the centre, and an offset from there, [`panels::place`]), the middle
-/// of the top ([`show_at_top_painted`]) and, below that, the notice ([`show_notice_painted`]).
+/// of the top ([`show_at_top_painted`]), below that, the notice ([`show_notice_painted`]) and the
+/// small indicator in the bottom right corner ([`show_indicator_painted`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
     Notice = 3,
+    Indicator = 4,
 }
 
-const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Notice];
+/// Every place, in the order they are drawn (the indicator first: the menu goes over it).
+const PLACES: [Place; 5] = [Place::Indicator, Place::Middle, Place::Corner, Place::Top, Place::Notice];
 
 /// A place's picture: whether it shows, and its painter with its number (one more at each show,
 /// over all places).
@@ -49,7 +52,7 @@ struct Slot {
 /// solid each pixel is over the frame), or none if it does not fit.
 pub type Painter = std::sync::Arc<dyn Fn(u32, u32) -> Option<(u32, u32, Vec<[u8; 4]>)> + Send + Sync>;
 
-static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
+static SLOTS: [Slot; 5] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 5];
 /// Whether any picture shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -179,6 +182,17 @@ pub(crate) fn show_at_top_painted(painter: Painter) {
 /// Shows no picture at the top from the next present on.
 pub(crate) fn hide_top() {
     take_away(Place::Top);
+}
+
+/// Shows as the small indicator, in the bottom right corner, from the next present on, the
+/// picture `painter` paints.
+pub(crate) fn show_indicator_painted(painter: Painter) {
+    put_content(Place::Indicator, painter);
+}
+
+/// Shows no indicator from the next present on.
+pub(crate) fn hide_indicator() {
+    take_away(Place::Indicator);
 }
 
 /// Shows no notice from the next present on.
@@ -603,7 +617,7 @@ mod copy {
         blend: bool,
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
+    static DRAWN: [Mutex<Option<Drawn>>; 5] = [const { Mutex::new(None) }; 5];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -762,6 +776,10 @@ mod copy {
             },
             Place::Top => ((width - w) / 2, inset.min(height - h)),
             Place::Notice => ((width - w) / 2, (inset + height / 12).min(height - h)),
+            Place::Indicator => {
+                let margin = super::panels::margin(height);
+                (width.saturating_sub(w + margin), height.saturating_sub(h + margin))
+            }
         })
     }
 

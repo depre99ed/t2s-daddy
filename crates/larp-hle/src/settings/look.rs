@@ -24,7 +24,7 @@ pub(super) struct Place {
     /// Per tab: the row picked (an index into the tab's rows).
     row: Vec<usize>,
     /// Asking whether to reset the tab's options to their defaults.
-    ask_reset: bool,
+    pub(super) ask_reset: bool,
     /// Choosing a value of the row from its list (Enter opened it): the
     /// value the cursor is on.
     pub(super) choosing: Option<usize>,
@@ -32,6 +32,9 @@ pub(super) struct Place {
     pub(super) pad: bool,
     /// That pad is a PlayStation one.
     pub(super) playstation: bool,
+    /// The list's scroll the mouse wheel set (pixels of a 1080-line output); `None`: it follows
+    /// the row picked.
+    pub(super) scroll: Option<f32>,
 }
 
 /// A row of a tab: an option (an index into the state's) or one of the menu's own.
@@ -97,6 +100,9 @@ struct Tab {
 /// The tab of the untested options' section "Advanced graphics": the message of its name.
 const TAB_ADVANCED: &str = "t2.tab.advanced";
 
+/// The music's tab, between the saves and the runner's: the radio mode's options.
+const TAB_MUSIC: &str = "t2.tab.music";
+
 /// The options' places: tab, then its sections and their keys, in the order shown (the most used
 /// first). A key that is not an option is passed over; `*name` is one of the menu's own rows
 /// (`*binds`: every key of the mouse and keyboard; `*profiles`: every profile; `*untestedN`: the
@@ -150,7 +156,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.panels", &["+panel_shown", "+perf_overlay"]),
             ("look.section.panel_place", &["+panel_corner", "*panel_x", "*panel_y", "+panel_scale", "*panel_reset"]),
             ("look.section.strip", &["*strip_bg", "*strip_bg_opacity", "*strip_text", "*strip_items"]),
-            ("look.section.indicators", &["+advisor"]),
+            ("look.section.indicators", &["+advisor", "@LARP_PIPELINE_PROGRESS"]),
             ("t2.section.game_hud", &["hud_placement", "hud_scale"]),
             ("look.section.language", &["language"]),
             ("look.section.menu", &["*see", "*text", "*export", "*import", "*restart"]),
@@ -161,13 +167,35 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[("t2.section.now", &["*save_now", "*save_last"]), ("t2.section.saves", &["@cat:saves"])],
     ),
     (
+        TAB_MUSIC,
+        &[
+            (
+                "t2.section.music_source",
+                &["@LARP_RADIO_MUSIC", "@LARP_RADIO_SOURCE", "@LARP_RADIO_VOLUME", "@LARP_RADIO_SHUFFLE", "@LARP_RADIO_TITLE"],
+            ),
+            ("t2.section.music_spotify", &["@LARP_SPOTIFY_SOURCE"]),
+            ("t2.section.music_folder", &["@LARP_MUSIC_DIR"]),
+            (
+                "t2.section.music_keys",
+                &[
+                    "@LARP_RADIO_MODE_KEY",
+                    "@LARP_RADIO_NEXT_KEY",
+                    "@LARP_RADIO_PREV_KEY",
+                    "@LARP_RADIO_PAD_MODE",
+                    "@LARP_RADIO_PAD_NEXT",
+                    "@LARP_RADIO_PAD_PREV",
+                ],
+            ),
+        ],
+    ),
+    (
         "t2.tab.runner",
         &[
             (
                 "t2.section.perf_memory",
                 &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv", "@cat:performance", "@cat:stability"],
             ),
-            ("t2.section.radio", &["@LARP_RADIO*", "@LARP_MUSIC_DIR", "@LARP_SPOTIFY_SOURCE"]),
+            // (The radio's own advanced options, its start, its mixer group and its follow, fall here.)
             ("t2.section.advanced", &["@rest"]),
         ],
     ),
@@ -424,6 +452,8 @@ fn set_to(s: &mut State, item: Item, to: usize) {
 
 /// The new look's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
+    // A press of the keys or the pad: the list follows the row picked again.
+    s.menu.look.scroll = None;
     let tabs = tabs(s);
     let n = tabs.len();
     s.menu.look.row.resize(n, 0);
@@ -726,6 +756,75 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         }
     } else if act & BACK != 0 {
         menu::close(s);
+    }
+}
+
+/// What a click on the row `item` presses (the menu's own presses, as [`act_on`] takes them): the
+/// left button goes to the next value (a switch flips), the right button to the one before; a
+/// button, a profile or a key is pressed as Enter does; a figure of the F9 strip is switched; a
+/// row that shows a figure only does nothing.
+pub(super) fn press_act(item: Item, button: super::pointer::Button) -> u32 {
+    use super::pointer::Button;
+    match item {
+        Item::Export
+        | Item::Import
+        | Item::Restart
+        | Item::SaveNow
+        | Item::PlaceReset
+        | Item::ControlsReset
+        | Item::StandardFps
+        | Item::Profile(_)
+        | Item::Bind(_)
+        | Item::StripItem(_) => CONFIRM,
+        Item::SaveLast => 0,
+        _ => match button {
+            Button::Left => RIGHT,
+            Button::Right => LEFT,
+        },
+    }
+}
+
+/// One step of a click of the mouse (`super::pointer`): the tab opened, the row picked, the row
+/// pressed, a value taken, or a press of the menu's own. The list's own scroll stays through a
+/// click on a row (the row is in sight).
+pub(super) fn pointer_step(s: &mut State, step: super::pointer::Step) {
+    use super::pointer::Step;
+    let tabs = tabs(s);
+    let n = tabs.len();
+    s.menu.look.row.resize(n, 0);
+    s.menu.look.tab = s.menu.look.tab.min(n - 1);
+    let tab = s.menu.look.tab;
+    let list = rows(&tabs[tab]);
+    let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
+    match step {
+        Step::OpenTab(i) if i < n => {
+            s.menu.look.tab = i;
+            s.menu.look.scroll = None;
+            s.menu.note = None;
+        }
+        Step::OpenTab(_) => {}
+        Step::PickRow(r) => {
+            if r < list.len() {
+                s.menu.look.row[tab] = r;
+            }
+        }
+        Step::Press(button) => {
+            if let Some(&item) = list.get(at) {
+                let act = press_act(item, button);
+                if act != 0 {
+                    let kept = s.menu.look.scroll;
+                    act_on(s, act);
+                    s.menu.look.scroll = kept;
+                }
+            }
+        }
+        Step::ChooseOption(i) => {
+            if s.menu.look.choosing.is_some() {
+                s.menu.look.choosing = Some(i);
+                act_on(s, CONFIRM);
+            }
+        }
+        Step::Act(bits) => act_on(s, bits),
     }
 }
 
@@ -1525,13 +1624,16 @@ mod tests {
         }
     }
 
-    /// The six tabs and their sections, in order, as the player sees them.
+    /// The seven tabs and their sections, in order, as the player sees them.
     #[test]
-    fn the_menu_has_six_tabs_with_their_sections() {
+    fn the_menu_has_seven_tabs_with_their_sections() {
         let s = full_state();
         let all = tabs_with(&s, true, true, 3);
         let names: Vec<_> = all.iter().map(|t| t.name).collect();
-        assert_eq!(names, ["t2.tab.image", "t2.tab.advanced", "look.tab.controls", "t2.tab.interface", "t2.tab.saves", "t2.tab.runner"]);
+        assert_eq!(
+            names,
+            ["t2.tab.image", "t2.tab.advanced", "look.tab.controls", "t2.tab.interface", "t2.tab.saves", "t2.tab.music", "t2.tab.runner"]
+        );
         let sections = |n: usize| -> Vec<&str> { all[n].sections.iter().map(|s| s.title).collect() };
         assert_eq!(
             sections(0),
@@ -1560,7 +1662,8 @@ mod tests {
             ]
         );
         assert_eq!(sections(4), ["t2.section.now", "t2.section.saves"]);
-        assert_eq!(sections(5), ["t2.section.perf_memory", "t2.section.radio", "t2.section.advanced"]);
+        assert_eq!(sections(5), ["t2.section.music_source", "t2.section.music_spotify", "t2.section.music_folder", "t2.section.music_keys"]);
+        assert_eq!(sections(6), ["t2.section.perf_memory", "t2.section.advanced"]);
     }
 
     /// Every option, every row of the menu's own and every runner option is in exactly one row of
@@ -1639,9 +1742,26 @@ mod tests {
         assert_eq!(section_of("LARP_SHARPENING"), ("t2.tab.image", "t2.section.dlss"));
         assert_eq!(section_of("LARP_NO_TEARING"), ("t2.tab.image", "t2.section.display"));
         assert_eq!(section_of("LARP_DLSS_NR_SKIN"), ("t2.tab.image", "t2.section.dlss5"));
-        assert_eq!(section_of("LARP_RADIO_VOLUME"), ("t2.tab.runner", "t2.section.radio"));
-        assert_eq!(section_of("LARP_MUSIC_DIR"), ("t2.tab.runner", "t2.section.radio"));
-        assert_eq!(section_of("LARP_SPOTIFY_SOURCE"), ("t2.tab.runner", "t2.section.radio"));
+        for key in ["LARP_RADIO_MUSIC", "LARP_RADIO_SOURCE", "LARP_RADIO_VOLUME", "LARP_RADIO_SHUFFLE", "LARP_RADIO_TITLE"] {
+            assert_eq!(section_of(key), ("t2.tab.music", "t2.section.music_source"), "{key}");
+        }
+        assert_eq!(section_of("LARP_SPOTIFY_SOURCE"), ("t2.tab.music", "t2.section.music_spotify"));
+        assert_eq!(section_of("LARP_MUSIC_DIR"), ("t2.tab.music", "t2.section.music_folder"));
+        for key in [
+            "LARP_RADIO_MODE_KEY",
+            "LARP_RADIO_NEXT_KEY",
+            "LARP_RADIO_PREV_KEY",
+            "LARP_RADIO_PAD_MODE",
+            "LARP_RADIO_PAD_NEXT",
+            "LARP_RADIO_PAD_PREV",
+        ] {
+            assert_eq!(section_of(key), ("t2.tab.music", "t2.section.music_keys"), "{key}");
+        }
+        // The radio's advanced options stay in the runner's advanced section.
+        for key in ["LARP_RADIO_START", "LARP_RADIO_GROUP", "LARP_RADIO_FOLLOW"] {
+            assert_eq!(section_of(key), ("t2.tab.runner", "t2.section.advanced"), "{key}");
+        }
+        assert_eq!(section_of("LARP_PIPELINE_PROGRESS"), ("t2.tab.interface", "look.section.indicators"));
         assert_eq!(section_of("LARP_RECORD_PRIORITY"), ("t2.tab.runner", "t2.section.perf_memory"));
         assert_eq!(section_of("LARP_ALLOCATOR_LIFE"), ("t2.tab.runner", "t2.section.perf_memory"));
         assert_eq!(section_of("LARP_SAVE_KEY"), ("t2.tab.saves", "t2.section.saves"));
@@ -1720,5 +1840,82 @@ mod tests {
         assert_eq!(seen, [1, 21, 20, 0]);
         assert!(file.lines().any(|l| l == "panel_x = 20"), "{file:?}");
         assert!(!after.contains("panel_x"), "{after:?}");
+    }
+
+    /// A click on a row presses it as the keys do: the left button goes on, the right one back,
+    /// a button does what Enter does.
+    #[test]
+    fn a_click_presses_a_row_as_the_keys_do() {
+        use super::super::pointer::Button::{Left, Right};
+        for item in [Item::Heap, Item::Text, Item::See, Item::Console, Item::KeyboardDriving, Item::MouseKeyboard, Item::ControlsProfile, Item::Opt(0), Item::Runner(0), Item::Start(0), Item::StripOpacity, Item::Offset(Axis::X)] {
+            assert_eq!(press_act(item, Left), RIGHT, "{item:?}");
+            assert_eq!(press_act(item, Right), LEFT, "{item:?}");
+        }
+        for item in [
+            Item::Export,
+            Item::Import,
+            Item::Restart,
+            Item::SaveNow,
+            Item::PlaceReset,
+            Item::ControlsReset,
+            Item::StandardFps,
+            Item::Profile(1),
+            Item::Bind(0),
+            Item::StripItem(strip::rows()[0]),
+        ] {
+            assert_eq!(press_act(item, Left), CONFIRM, "{item:?}");
+            assert_eq!(press_act(item, Right), CONFIRM, "{item:?}");
+        }
+        assert_eq!(press_act(Item::SaveLast, Left), 0, "a figure shown does nothing");
+    }
+
+    /// The mouse's steps on a state: a tab opens (its first row is kept as it was), a row is
+    /// picked and pressed with the left and right buttons (the offset steps up and down and is
+    /// kept), the wheel's scroll goes with a tab and stays through a click on a row.
+    #[test]
+    fn the_mouses_steps_open_tabs_and_press_rows() {
+        use super::super::pointer::{Button, Step};
+        if position::fixed(Axis::X) {
+            return; // LARP_PANEL_X set where the tests run: the row is fixed
+        }
+        let dir = std::env::temp_dir().join(format!("larp-look-pointer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch folder");
+        let mut s = State {
+            path: dir.join("settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: super::super::menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let all = tabs(&s);
+        let tab = all.iter().position(|t| t.name == "t2.tab.interface").expect("the interface tab");
+        let row = rows(&all[tab]).iter().position(|&i| i == Item::Offset(Axis::X)).expect("the offset's row");
+        // A tab opens, and the list's scroll is forgotten.
+        s.menu.look.scroll = Some(120.0);
+        pointer_step(&mut s, Step::OpenTab(tab));
+        assert_eq!((s.menu.look.tab, s.menu.look.scroll), (tab, None));
+        pointer_step(&mut s, Step::OpenTab(99));
+        assert_eq!(s.menu.look.tab, tab, "a tab that is not there is passed over");
+        // A row picked and pressed: left is one step on, right one step back.
+        s.menu.look.scroll = Some(80.0);
+        pointer_step(&mut s, Step::PickRow(row));
+        pointer_step(&mut s, Step::Press(Button::Left));
+        let up = position::kept(&s, Axis::X);
+        pointer_step(&mut s, Step::Press(Button::Left));
+        let up_twice = position::kept(&s, Axis::X);
+        pointer_step(&mut s, Step::Press(Button::Right));
+        let back = position::kept(&s, Axis::X);
+        assert_eq!((up, up_twice, back), (1, 2, 1));
+        assert_eq!(s.menu.look.row[tab], row);
+        assert_eq!(s.menu.look.scroll, Some(80.0), "the list stays where the wheel put it");
+        // The keys take the list back to the row picked.
+        act_on(&mut s, DOWN);
+        assert_eq!(s.menu.look.scroll, None);
+        // A row that is not there, and a press with no row picked, do nothing.
+        pointer_step(&mut s, Step::PickRow(10_000));
+        assert_ne!(s.menu.look.row[tab], 10_000);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

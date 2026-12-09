@@ -111,6 +111,8 @@ pub(super) struct Menu {
     shown_second: u64,
     /// [`COARSE`] held at the last poll: a stepped row's large step.
     pub(super) coarse: bool,
+    /// The mouse pointer: what it lights (`super::pointer`).
+    pub(super) pointer: super::pointer::Pointer,
 }
 
 /// The menu's own file as it stands: read once, then as changed.
@@ -420,6 +422,8 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         _ => {}
     }
     if act != 0 {
+        // (What the pointer lit may no longer be under it: it lights again at its next move.)
+        s.menu.pointer.hover = None;
         act_on(s, act);
         if s.menu.open {
             show(s);
@@ -446,6 +450,8 @@ pub(super) fn close(s: &mut State) {
     s.menu.swallow = true;
     s.menu.swallow_until = Some(Instant::now() + SWALLOW_AT_MOST);
     s.menu.coarse = false;
+    s.menu.pointer = super::pointer::Pointer::default();
+    s.menu.look.scroll = None;
     super::look::hide();
     // (The strip's preview goes with the menu; F9's own strip stays as it was.)
     super::look::sync_preview(s);
@@ -463,6 +469,89 @@ const SWALLOW_AT_MOST: Duration = Duration::from_millis(350);
 
 fn act_on(s: &mut State, act: u32) {
     super::look::act_on(s, act);
+}
+
+/// What the mouse means to the menu now.
+fn pointer_mode(s: &State) -> super::pointer::Mode {
+    use super::pointer::Mode;
+    if s.menu.rebind.is_some() || s.menu.typing.is_some() || s.menu.rebind_swallow || s.menu.dialog_release.is_some() || share::picking() {
+        Mode::Busy
+    } else if s.menu.look.ask_reset {
+        Mode::Asking
+    } else if s.menu.look.choosing.is_some() {
+        Mode::Choosing
+    } else {
+        Mode::Browsing
+    }
+}
+
+/// What the pointer is over, from the panel's own measures (`larp_gpu::overlay::t2::menu`).
+fn pointed(at: (f32, f32)) -> Option<larp_gpu::overlay::t2::menu::Pointed> {
+    larp_gpu::overlay::t2::menu::pointed(at.0, at.1)
+}
+
+/// The pointer lights what it is over (the panel is painted again only when that changes).
+fn light(s: &mut State, at: (f32, f32)) {
+    let lit = super::pointer::hover(pointer_mode(s), pointed(at).and_then(|p| p.hit));
+    if lit != s.menu.pointer.hover {
+        s.menu.pointer.hover = lit;
+        show(s);
+    }
+}
+
+/// The mouse over the open menu: a move lights what is under it, a click acts on it, the wheel
+/// scrolls the list (`super::pointer`). The title is given none of it.
+pub(super) fn pointer_event(event: super::pointer::Event) {
+    use super::pointer::{Event, Wheel};
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    if !s.menu.open {
+        return;
+    }
+    match event {
+        Event::Moved(across, down) => {
+            s.menu.pointer.at = Some((across, down));
+            light(s, (across, down));
+        }
+        Event::Pressed(button, across, down) => {
+            s.menu.pointer.at = Some((across, down));
+            let mode = pointer_mode(s);
+            let steps = super::pointer::click(mode, pointed((across, down)).and_then(|p| p.hit), button);
+            if steps.is_empty() {
+                return;
+            }
+            // The buttons shown are the keyboard's (the mouse is no pad).
+            s.menu.look.pad = false;
+            for step in steps {
+                super::look::pointer_step(s, step);
+            }
+            s.menu.pointer.hover = None;
+            if s.menu.open {
+                show(s);
+                light(s, (across, down));
+            }
+        }
+        Event::Wheeled(notches, across, down) => {
+            s.menu.pointer.at = Some((across, down));
+            let Some(now) = pointed((across, down)).filter(|p| p.hit.is_some()) else { return };
+            match super::pointer::wheel(pointer_mode(s), notches, now.scroll, now.max_scroll) {
+                Wheel::Nothing => {}
+                Wheel::Act(bits) => {
+                    s.menu.pointer.hover = None;
+                    act_on(s, bits);
+                    show(s);
+                    light(s, (across, down));
+                }
+                Wheel::Scroll(to) => {
+                    s.menu.look.scroll = Some(to);
+                    s.menu.pointer.hover = None;
+                    show(s);
+                    // The rows moved under the pointer.
+                    light(s, (across, down));
+                }
+            }
+        }
+    }
 }
 
 /// The name of a file a note gives, without its folder.

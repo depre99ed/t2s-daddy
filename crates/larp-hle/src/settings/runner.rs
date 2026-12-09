@@ -288,7 +288,7 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         experimental: true,
         name: ("Radio : source de la musique", "Radio: music source"),
         about: (
-            "D'où vient la musique. Auto : Spotify s'il tourne, sinon le dossier de musique. Spotify : l'appli de bureau, installée et connectée. Dossier : tes fichiers MP3, FLAC, OGG, WAV, M4A du dossier `musique` à côté du runner (ou LARP_MUSIC_DIR). Rien n'est téléchargé.",
+            "D'où vient la musique. Auto : Spotify s'il tourne, sinon le dossier de musique. Spotify : l'appli de bureau, installée et connectée. Dossier : tes fichiers MP3, FLAC, OGG, WAV, M4A du dossier `musique` dans le dossier du runner (le parent de `bin\\`) (ou LARP_MUSIC_DIR). Rien n'est téléchargé.",
             "Where the music comes from. Auto: Spotify if it runs, else the music folder. Spotify: the desktop app, installed and signed in. Folder: your MP3, FLAC, OGG, WAV, M4A files in the `musique` folder beside the runner (or LARP_MUSIC_DIR). Nothing is downloaded.",
         ),
         values: &[("", "Auto", "Auto"), ("spotify", "Spotify", "Spotify"), ("dossier", "Dossier de musique", "Music folder")],
@@ -299,10 +299,10 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         experimental: true,
         name: ("Radio : dossier de musique", "Radio: music folder"),
         about: (
-            "Le dossier des fichiers audio (sous-dossiers compris). Vide : `musique` à côté du runner. Se règle dans le launcher ; ici, la valeur n'est qu'affichée.",
-            "The folder of the audio files (sub-folders too). Empty: `musique` beside the runner. Set in the launcher; here the value is only shown.",
+            "Le dossier des fichiers audio (sous-dossiers compris). Vide : `musique` dans le dossier du runner (le parent de `bin\\`). Se règle dans le launcher ; ici, la valeur n'est qu'affichée.",
+            "The folder of the audio files (sub-folders too). Empty: `musique` in the runner's folder (the parent of `bin\\`). Set in the launcher; here the value is only shown.",
         ),
-        values: &[("", "musique (à côté du runner)", "musique (beside the runner)")],
+        values: &[("", "musique (dossier du runner)", "musique (runner's folder)")],
     },
     RunnerOption {
         key: "LARP_SPOTIFY_SOURCE",
@@ -402,6 +402,61 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
             "Pad gesture for the previous track (mode on, in a vehicle). By default R3, two short presses. To be confirmed in play.",
         ),
         values: &[("", "R3, double appui", "R3, double press"), ("none", "Aucun", "None")],
+    },
+    RunnerOption {
+        key: "LARP_RADIO_TITLE",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Radio : afficher le titre", "Radio: show the track title"),
+        about: (
+            "Quand le morceau change, un petit message « Artiste — Titre » s'affiche 3 secondes (Spotify : lu par les contrôles média de Windows ; dossier : les métadonnées du fichier, sinon son nom). Sans effet sans le mode radio.",
+            "When the track changes, a small \"Artist — Title\" message shows for 3 seconds (Spotify: read from Windows' media controls; folder: the file's tags, else its name). No effect without the radio mode.",
+        ),
+        values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
+    },
+    RunnerOption {
+        key: "LARP_RADIO_MODE_KEY",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Radio : touche du mode", "Radio: mode key"),
+        about: (
+            "Touche qui active / coupe le mode « ta musique » en voiture. Le jeu ne la reçoit pas. F5 à F12 sont au runner. Une autre touche s'écrit dans le launcher.",
+            "Key that turns the \"your music\" mode on and off in a vehicle. The game does not get it. F5 to F12 are the runner's. Another key is set in the launcher.",
+        ),
+        values: &[("", "Par défaut (F3)", "Default (F3)"), ("F1", "F1", "F1"), ("F2", "F2", "F2"), ("F4", "F4", "F4"), ("none", "Aucune", "None")],
+    },
+    RunnerOption {
+        key: "LARP_RADIO_NEXT_KEY",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Radio : touche titre suivant", "Radio: next track key"),
+        about: (
+            "Touche du titre suivant (mode actif, en voiture). Le jeu ne la reçoit pas. F5 à F12 sont au runner. Une autre touche s'écrit dans le launcher.",
+            "Key for the next track (mode on, in a vehicle). The game does not get it. F5 to F12 are the runner's. Another key is set in the launcher.",
+        ),
+        values: &[("", "Par défaut (F2)", "Default (F2)"), ("F1", "F1", "F1"), ("F3", "F3", "F3"), ("F4", "F4", "F4"), ("none", "Aucune", "None")],
+    },
+    RunnerOption {
+        key: "LARP_RADIO_PREV_KEY",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Radio : touche titre précédent", "Radio: previous track key"),
+        about: (
+            "Touche du titre précédent (mode actif, en voiture). Le jeu ne la reçoit pas. F5 à F12 sont au runner. Une autre touche s'écrit dans le launcher.",
+            "Key for the previous track (mode on, in a vehicle). The game does not get it. F5 to F12 are the runner's. Another key is set in the launcher.",
+        ),
+        values: &[("", "Par défaut (F1)", "Default (F1)"), ("F2", "F2", "F2"), ("F3", "F3", "F3"), ("F4", "F4", "F4"), ("none", "Aucune", "None")],
+    },
+    RunnerOption {
+        key: "LARP_PIPELINE_PROGRESS",
+        category: Category::Advanced,
+        experimental: false,
+        name: ("Compilation des pipelines en jeu", "Pipeline compilation in play"),
+        about: (
+            "Ce que le jeu montre quand tu découvres une zone et qu'il compile des pipelines. Discret : un petit indicateur en bas à droite, sans barre. Affiché : la carte avec sa barre, en haut. Caché : rien. L'écran de préparation du tout premier lancement reste toujours affiché.",
+            "What the game shows when you discover an area and it compiles pipelines. Discreet: a small indicator at the bottom right, no bar. Shown: the card with its bar, at the top. Hidden: nothing. The preparation screen of the very first launch always stays.",
+        ),
+        values: &[("", "Par défaut (discret)", "Default (discreet)"), ("full", "Affiché", "Shown"), ("off", "Caché", "Hidden")],
     },
 ];
 

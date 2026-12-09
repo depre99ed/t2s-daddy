@@ -671,11 +671,14 @@
         "t2.section.dlss5": "DLSS 5 (expérimental)",
         "t2.section.game_hud": "HUD du jeu",
         "t2.section.mnk": "Souris et clavier",
+        "t2.section.music_folder": "Dossier",
+        "t2.section.music_keys": "Touches et gestes",
+        "t2.section.music_source": "Source et volume",
+        "t2.section.music_spotify": "Spotify",
         "t2.section.now": "Maintenant",
         "t2.section.perf_memory": "Performance et mémoire",
         "t2.section.profiles": "Profils",
         "t2.section.quality": "Qualité",
-        "t2.section.radio": "Radio musique",
         "t2.section.saves": "Réglages des sauvegardes",
         "t2.section.shadows": "Ombres",
         "t2.section.textures": "Textures et distance",
@@ -683,6 +686,7 @@
         "t2.tab.advanced": "Graphismes avancés (non testés)",
         "t2.tab.image": "Image",
         "t2.tab.interface": "Interface",
+        "t2.tab.music": "Musique",
         "t2.tab.runner": "Runner",
         "t2.tab.saves": "Sauvegardes"
     }

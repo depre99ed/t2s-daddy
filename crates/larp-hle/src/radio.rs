@@ -39,6 +39,7 @@ mod folder;
 mod presence;
 mod reconcile;
 mod spotify;
+mod title;
 mod volume;
 
 use std::path::PathBuf;
@@ -220,11 +221,14 @@ pub(crate) struct Config {
     pub enabled: bool,
     /// `LARP_RADIO_START`: the mode is on when the game starts (on by default).
     pub start_on: bool,
+    /// `LARP_RADIO_TITLE`: the track's name shows for 3 seconds when it changes (on by default,
+    /// `0` turns it off).
+    pub title: bool,
     /// `LARP_RADIO_SOURCE`: `auto`, `spotify` or `dossier`.
     pub kind: SourceKind,
     /// `LARP_SPOTIFY_SOURCE`: empty, the liked songs; else a playlist.
     pub source: Source,
-    /// `LARP_MUSIC_DIR`: the music folder (`musique` beside the runner).
+    /// `LARP_MUSIC_DIR`: the music folder (`musique` in the runner's folder, the parent of `bin\`).
     pub music_dir: PathBuf,
     /// `LARP_RADIO_SHUFFLE=1` (or `LARP_SPOTIFY_SHUFFLE=1`).
     pub shuffle: bool,
@@ -273,9 +277,32 @@ const DEFAULT_VOLUME: f32 = 0.7;
 const DEFAULT_ENGINE_GROUP: usize = 12;
 const DEFAULT_GROUP: usize = 1;
 
-/// `musique` beside the runner.
+/// `musique` in the runner's folder: the parent of `bin\` when the executable is in one, else
+/// the executable's own folder.
+fn music_dir_for(exe: &std::path::Path) -> PathBuf {
+    let Some(dir) = exe.parent() else { return PathBuf::from("musique") };
+    let root = match dir.file_name().and_then(|n| n.to_str()) {
+        Some(name) if name.eq_ignore_ascii_case("bin") => dir.parent().unwrap_or(dir),
+        _ => dir,
+    };
+    root.join("musique")
+}
+
 fn default_music_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("musique"))).unwrap_or_else(|| PathBuf::from("musique"))
+    std::env::current_exe().ok().map_or_else(|| PathBuf::from("musique"), |p| music_dir_for(&p))
+}
+
+#[cfg(test)]
+mod music_dir_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn the_default_music_folder_is_the_runners_not_bins() {
+        assert_eq!(music_dir_for(Path::new(r"D:\Games\Larp-tk2\bin\T2sDaddy.exe")), Path::new(r"D:\Games\Larp-tk2").join("musique"));
+        assert_eq!(music_dir_for(Path::new(r"D:\Games\Larp-tk2\BIN\larp.exe")), Path::new(r"D:\Games\Larp-tk2").join("musique"));
+        assert_eq!(music_dir_for(Path::new(r"D:\Games\Larp-tk2\T2sDaddy.exe")), Path::new(r"D:\Games\Larp-tk2").join("musique"));
+    }
 }
 
 impl Config {
@@ -376,6 +403,7 @@ impl Config {
         Config {
             enabled: !scripted && (flag(get("LARP_RADIO_MUSIC").as_deref()) || flag(get("LARP_SPOTIFY").as_deref())),
             start_on: !text("LARP_RADIO_START").is_some_and(|v| !flag(Some(&v))),
+            title: !text("LARP_RADIO_TITLE").is_some_and(|v| !flag(Some(&v))),
             kind,
             source,
             music_dir: text("LARP_MUSIC_DIR").map_or_else(default_music_dir, PathBuf::from),
@@ -770,6 +798,12 @@ pub(crate) fn keys(down: &[u8]) -> Vec<u8> {
     hide
 }
 
+/// A new track: its name shows for [`title::SHOWN`] in the notice's place (`LARP_RADIO_TITLE`).
+pub(crate) fn announce_title(text: &str) {
+    let number = larp_gpu::overlay::t2::notice::show(text, larp_gpu::overlay::t2::menu::Tone::Plain);
+    with_core(|c| c.notice = Some((number, Instant::now() + title::SHOWN)));
+}
+
 /// The mode goes on or off, with a short notice.
 fn toggle_mode(now: Instant) {
     let on = with_core(|c| {
@@ -1114,7 +1148,7 @@ pub fn install() {
         return;
     }
     if c.enabled {
-        spotify::start(Settings { volume: c.volume, kind: c.kind, music_dir: c.music_dir.clone(), shuffle: c.shuffle });
+        spotify::start(Settings { volume: c.volume, kind: c.kind, music_dir: c.music_dir.clone(), shuffle: c.shuffle, title: c.title });
         tracing::info!(
             source = ?c.kind,
             playlist = %c.source.uri(),

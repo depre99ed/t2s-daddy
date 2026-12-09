@@ -139,6 +139,8 @@ static VEHICLE_AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::On as 
 static KEYBOARD_DRIVING: AtomicBool = AtomicBool::new(false);
 /// The capture was let go because the world map opened; taken back when it closes.
 static MAP_RELEASED: AtomicBool = AtomicBool::new(false);
+/// The F10 menu is open and the pointer's display count was put back to shown for it.
+static MENU_CURSOR: AtomicBool = AtomicBool::new(false);
 /// True while the player holds `right_stick_mouse` (default Alt) under
 /// `LARP_MOUSE_CAMERA=direct` to steer the 360-degree Right Stick with the mouse.
 static RIGHT_STICK_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -2091,6 +2093,55 @@ fn should_hide_pad_cursor(message: u32, lparam: isize, foreground: bool) -> bool
     message == wm::WM_SETCURSOR && foreground && (lparam as u16) == wm::HTCLIENT as u16
 }
 
+/// What the window's mouse messages come to while the F10 menu is open: the pointer is shown (a
+/// mouse taken for the camera is let go and taken back once the menu has closed), the menu acts
+/// on it (`crate::settings::pointer_message`) and the title is given none of it. Whether the
+/// message is the menu's.
+#[cfg(windows)]
+fn menu_mouse(hwnd: windows_sys::Win32::Foundation::HWND, message: u32, wparam: usize, lparam: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+    // A key waits for a middle or side button: the code below takes it.
+    if REBIND_CAPTURING.load(Ordering::Relaxed) && matches!(message, wm::WM_MBUTTONDOWN | wm::WM_XBUTTONDOWN) {
+        return false;
+    }
+    if CAPTURED.load(Ordering::Relaxed) {
+        // The menu was opened with a pad's chord while the mouse looked around: the pointer is
+        // let go, and taken back by the first move after the menu closes.
+        set_capture(hwnd, false);
+        MAP_RELEASED.store(true, Ordering::Relaxed);
+    }
+    if !MENU_CURSOR.swap(true, Ordering::Relaxed) {
+        // The display count may be below zero (the camera hid the pointer): shown again.
+        for _ in 0..32 {
+            // SAFETY: the display count of this thread's pointer, by one.
+            if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowCursor(1) } >= 0 {
+                break;
+            }
+        }
+    }
+    // A button let go while the menu is open still clears its bit: it may have gone down in play.
+    match message {
+        wm::WM_LBUTTONUP => {
+            MOUSE_BUTTONS.fetch_and(!MB_LEFT, Ordering::Relaxed);
+        }
+        wm::WM_RBUTTONUP => {
+            MOUSE_BUTTONS.fetch_and(!MB_RIGHT, Ordering::Relaxed);
+        }
+        wm::WM_MBUTTONUP => {
+            MOUSE_BUTTONS.fetch_and(!MB_MIDDLE, Ordering::Relaxed);
+        }
+        wm::WM_XBUTTONUP => {
+            match (wparam >> 16) as u16 {
+                1 => MOUSE_BUTTONS.fetch_and(!MB_X1, Ordering::Relaxed),
+                2 => MOUSE_BUTTONS.fetch_and(!MB_X2, Ordering::Relaxed),
+                _ => 0,
+            };
+        }
+        _ => {}
+    }
+    crate::settings::pointer_message(hwnd, message, wparam, lparam)
+}
+
 #[cfg(windows)]
 pub fn handle_window_message(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -2102,6 +2153,14 @@ pub fn handle_window_message(
         GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT, RIM_TYPEMOUSE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+
+    if crate::settings::is_open() {
+        if menu_mouse(hwnd, message, wparam, lparam) {
+            return true;
+        }
+    } else if MENU_CURSOR.load(Ordering::Relaxed) {
+        MENU_CURSOR.store(false, Ordering::Relaxed);
+    }
 
     if !mnk_enabled() {
         if CAPTURED.load(Ordering::Relaxed) {

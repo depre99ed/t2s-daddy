@@ -177,6 +177,8 @@ pub(crate) struct Player {
     done: Receiver<()>,
     /// What the thread was last told: play (`true`) or pause.
     playing: Arc<AtomicBool>,
+    /// The name of the track being played ("Artist — Title" from its tags, else its file's name).
+    now: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Player {
@@ -186,6 +188,8 @@ impl Player {
         let (done_tx, done) = channel();
         let gain = Arc::new(AtomicU32::new(0f32.to_bits()));
         let g = Arc::clone(&gain);
+        let now = Arc::new(std::sync::Mutex::new(None));
+        let name = Arc::clone(&now);
         let played = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&played);
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
@@ -193,15 +197,20 @@ impl Player {
             larp_tracy::thread_name("music radio");
             crate::modules::placement::background_thread();
             #[cfg(windows)]
-            os::run(files, OrderSpec { shuffle, seed }, rx, g, counter);
+            os::run(files, OrderSpec { shuffle, seed }, rx, g, counter, name);
             #[cfg(not(windows))]
-            let _ = (files, shuffle, seed, rx, g, counter);
+            let _ = (files, shuffle, seed, rx, g, counter, name);
             let _ = done_tx.send(());
         });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "music radio: its thread did not start");
         }
-        Player { tx, gain, played, done, playing: Arc::new(AtomicBool::new(false)) }
+        Player { tx, gain, played, done, playing: Arc::new(AtomicBool::new(false)), now }
+    }
+
+    /// The name of the track the thread has open (none before the first).
+    pub(crate) fn now_playing(&self) -> Option<String> {
+        self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// The gain the samples are played at, shared with the volume thread (`drive.rs`).
@@ -294,6 +303,20 @@ mod os {
         frac: f32,
         buf: Option<SampleBuffer<f32>>,
         ended: bool,
+        /// "Artist — Title" from the file's tags, else the file's name.
+        name: Option<String>,
+    }
+
+    /// The artist and the title a revision of the file's tags gives.
+    fn tags_of(rev: &symphonia::core::meta::MetadataRevision, artist: &mut Option<String>, title: &mut Option<String>) {
+        use symphonia::core::meta::StandardTagKey;
+        for tag in rev.tags() {
+            match tag.std_key {
+                Some(StandardTagKey::TrackTitle) if title.is_none() => *title = Some(tag.value.to_string()),
+                Some(StandardTagKey::Artist) if artist.is_none() => *artist = Some(tag.value.to_string()),
+                _ => {}
+            }
+        }
     }
 
     impl Track {
@@ -304,14 +327,25 @@ mod os {
             if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
                 hint.with_extension(ext);
             }
-            let probed = symphonia::default::get_probe()
+            let mut probed = symphonia::default::get_probe()
                 .format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default())
                 .map_err(|e| e.to_string())?;
+            // The tags: those read before the format (ID3 on an mp3), then the format's own.
+            let (mut artist, mut title) = (None, None);
+            if let Some(meta) = probed.metadata.get()
+                && let Some(rev) = meta.current()
+            {
+                tags_of(rev, &mut artist, &mut title);
+            }
+            if let Some(rev) = probed.format.metadata().current() {
+                tags_of(rev, &mut artist, &mut title);
+            }
+            let name = crate::radio::title::display(artist.as_deref(), title.as_deref(), Some(path));
             let format = probed.format;
             let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or("no audio track")?;
             let decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
             let (track_id, rate) = (track.id, track.codec_params.sample_rate.unwrap_or(44_100) as f32);
-            Ok(Track { format, decoder, track_id, rate, queue: VecDeque::new(), frac: 0.0, buf: None, ended: false })
+            Ok(Track { format, decoder, track_id, rate, queue: VecDeque::new(), frac: 0.0, buf: None, ended: false, name })
         }
 
         /// Decodes one more packet into the queue; `false` at the end of the file.
@@ -374,15 +408,29 @@ mod os {
         }
     }
 
-    pub(super) fn run(files: Vec<std::path::PathBuf>, spec: OrderSpec, rx: Receiver<Cmd>, gain: Arc<AtomicU32>, played: Arc<AtomicU64>) {
+    pub(super) fn run(
+        files: Vec<std::path::PathBuf>,
+        spec: OrderSpec,
+        rx: Receiver<Cmd>,
+        gain: Arc<AtomicU32>,
+        played: Arc<AtomicU64>,
+        name: Arc<std::sync::Mutex<Option<String>>>,
+    ) {
         // SAFETY: a thread of ours, once; the COM calls below follow the haptics player's pattern.
-        let result = unsafe { play(files, spec, rx, gain, played) };
+        let result = unsafe { play(files, spec, rx, gain, played, name) };
         if let Err(e) = result {
             tracing::warn!(error = %e, "music radio: the output could not be used; no music");
         }
     }
 
-    unsafe fn play(files: Vec<std::path::PathBuf>, spec: OrderSpec, rx: Receiver<Cmd>, gain: Arc<AtomicU32>, played: Arc<AtomicU64>) -> windows::core::Result<()> {
+    unsafe fn play(
+        files: Vec<std::path::PathBuf>,
+        spec: OrderSpec,
+        rx: Receiver<Cmd>,
+        gain: Arc<AtomicU32>,
+        played: Arc<AtomicU64>,
+        name: Arc<std::sync::Mutex<Option<String>>>,
+    ) -> windows::core::Result<()> {
         // SAFETY: COM calls with parameters built here; the render buffer is written only between
         // `GetBuffer` and `ReleaseBuffer`.
         unsafe {
@@ -452,6 +500,7 @@ mod os {
                     match Track::open(&files[index]) {
                         Ok(t) => {
                             tracing::info!(track = index + 1, of = files.len(), "music radio: playing");
+                            *name.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = t.name.clone();
                             track = Some(t);
                         }
                         Err(e) => {

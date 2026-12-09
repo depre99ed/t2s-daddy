@@ -5,7 +5,7 @@
 //! the pipelines' progress, as a 1920 x 1080 output shows them, into `LARP_MENU_PREVIEW_DIR` (by
 //! default `apercus-menu` beside the source folder).
 
-use super::menu::{Choosing, Confirm, Control, Device, Help, Key, KeyNames, Line, MenuView, Row, Tone};
+use super::menu::{Choosing, Confirm, Control, Device, Help, Hit, Key, KeyNames, Line, MenuView, Row, Tone};
 
 fn row(label: &str, value: &str, control: Control) -> Line {
     Line::Row(Row { label: label.into(), value: value.into(), control, dim: false, dot: None })
@@ -31,6 +31,7 @@ fn tabs() -> Vec<String> {
         "Commandes",
         "Interface",
         "Sauvegardes",
+        "Musique",
         "Runner",
     ]
     .map(String::from)
@@ -56,6 +57,8 @@ fn base(tab: usize, lines: Vec<Line>, picked: usize, help: Help, device: Device)
         confirm: None,
         see: 20,
         text_scale: 1.0,
+        hover: None,
+        scroll: None,
     }
 }
 
@@ -367,6 +370,17 @@ fn render_menu_preview() {
     let (gw, gh, card) = super::progress::paint("Compilation des pipelines", 46_016, 84_251, w, h).unwrap();
     super::lay_over(&mut out, w, &card, gw, gh, (w - gw) / 2, inset);
     save("17-progression-des-pipelines.png", out);
+    // The discreet indicator, bottom right (what the pipelines' progress is by default in play).
+    let mut out = super::backdrop(w, h);
+    let (iw, ih, pill) = super::progress::paint_discreet("Compilation des pipelines", 54, w, h).unwrap();
+    super::lay_over(&mut out, w, &pill, iw, ih, w - iw - super::super::panels::margin(h), h - ih - super::super::panels::margin(h));
+    save("18-progression-discrete.png", out);
+    // The mouse over a row and over a tab.
+    let mut hovered = display(Device::Keyboard);
+    hovered.hover = Some(Hit::Row(3));
+    save("19-menu-survol-ligne.png", super::menu_preview(&hovered, w, h, 1.0).unwrap());
+    hovered.hover = Some(Hit::Tab(4));
+    save("20-menu-survol-onglet.png", super::menu_preview(&hovered, w, h, 1.0).unwrap());
 }
 
 /// Every tab is in the column at 1080p, the panel wider than the old 560 pixels but leaving the
@@ -374,11 +388,11 @@ fn render_menu_preview() {
 #[test]
 fn the_tabs_column_holds_every_tab_at_1080p() {
     let v = display(Device::Keyboard);
-    assert_eq!(v.tabs.len(), 6);
+    assert_eq!(v.tabs.len(), 7);
     let (pw, _, _) = super::menu::paint(&v, 1920, 1080).expect("painted");
     assert_eq!(pw, 760);
-    // 6 tabs of 36 pixels under the keys fit between the head and the foot (64 + 52 high).
-    assert!(52 + 6 * 36 <= 1080 - 64 - 52 - 8);
+    // 7 tabs of 36 pixels under the keys fit between the head and the foot (64 + 52 high).
+    assert!(52 + 7 * 36 <= 1080 - 64 - 52 - 8);
 }
 
 /// The strip at 4K and at 720p lands where the anchor and the offset say, scaled to the output's

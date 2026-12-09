@@ -148,6 +148,53 @@ pub struct MenuView {
     pub see: u8,
     /// The text's own scale (the menu's text size).
     pub text_scale: f32,
+    /// What the mouse pointer is over (it shows lit like the row under the cursor, without the
+    /// accent's bar).
+    pub hover: Option<Hit>,
+    /// The list's scroll set by the mouse wheel, in pixels of a 1080-line output at the text's
+    /// size 1; `None`: it follows the row under the cursor.
+    pub scroll: Option<f32>,
+}
+
+/// What a point of the panel is over: the places the pointer can act on. The numbers are those of
+/// the view: the tab's place, the row's among the rows (the sections' titles do not count), the
+/// value's among the values being chosen from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// Over the panel, on nothing that acts.
+    Panel,
+    Tab(usize),
+    Row(usize),
+    Option(usize),
+    /// The "yes" and the "no" of the question over the panel.
+    Yes,
+    No,
+}
+
+/// Where a point is, and how far the list scrolls (pixels of a 1080-line output at the text's
+/// size 1, like [`MenuView::scroll`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pointed {
+    /// `None`: not over the panel.
+    pub hit: Option<Hit>,
+    /// The list's scroll now, and the furthest it goes.
+    pub scroll: f32,
+    pub max_scroll: f32,
+}
+
+/// A rectangle in the panel's own pixels (as [`paint`] draws them).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+impl Rect {
+    pub fn has(&self, x: f32, y: f32) -> bool {
+        x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
+    }
 }
 
 fn tone_colour(tone: Tone) -> Rgb {
@@ -249,28 +296,323 @@ fn key_width(key: Key, device: Device, names: &KeyNames, u: f32) -> f32 {
     draw_key(&mut scratch, -10_000.0, -10_000.0, key, device, names, u)
 }
 
+/// The panel's measures for an output `w` x `h`: where everything is, drawn by [`paint`] and read
+/// by the pointer ([`locate`]) from the same numbers, so that what is under it is what is shown.
+struct Frame {
+    u: f32,
+    pw: u32,
+    fw: f32,
+    fh: f32,
+    hair: f32,
+    pad: f32,
+    right: f32,
+    head_h: f32,
+    body_top: f32,
+    foot_top: f32,
+    tabs_w: f32,
+    x0: f32,
+    tab_pad: f32,
+    /// The tabs' column: a tab's height, the column's top and bottom, how far it scrolls, the
+    /// height of every tab together, and the tab shown.
+    tab_each: f32,
+    tab_top: f32,
+    tab_bottom: f32,
+    tab_scroll: f32,
+    tab_total: f32,
+    tab: usize,
+    cpad: f32,
+    text_room: f32,
+    help_top: f32,
+    help_bottom: f32,
+    /// The list's place and its lines' (before it scrolls), how far it ends and scrolls.
+    list_top: f32,
+    list_bottom: f32,
+    ys: Vec<(f32, f32)>,
+    content_end: f32,
+    scroll: f32,
+    max_scroll: f32,
+}
+
+/// What the row picked or the values chosen from would be at the help's foot.
+const OPTION_EACH: f32 = 32.0;
+
+impl Frame {
+    /// `None` for an output too small to paint.
+    fn new(v: &MenuView, w: u32, h: u32) -> Option<Frame> {
+        if w < 320 || h < 240 {
+            return None;
+        }
+        let scale = v.text_scale.clamp(0.8, 1.6);
+        let u = h as f32 / 1080.0 * scale;
+        let pw = panel_width(w, h, scale);
+        let (fw, fh) = (pw as f32, h as f32);
+        let hair = u.round().max(1.0);
+        let pad = SP5 * u;
+        let right = fw - pad;
+        let head_h = 64.0 * u;
+        let body_top = head_h + hair;
+        let foot_h = 52.0 * u;
+        let foot_top = fh - foot_h;
+        // The tabs' column: the keys that turn them at its top, then every tab, one under the
+        // other; more tabs than room: it scrolls to keep the one shown in sight.
+        let tabs_w = (TABS_W * u).min(fw * 0.32).round();
+        let x0 = tabs_w + hair;
+        let tab_pad = (SP4 + SP1) * u;
+        let tab_each = 36.0 * u;
+        let (tab_top, tab_bottom) = (body_top + 52.0 * u, foot_top - SP2 * u);
+        let room = (tab_bottom - tab_top).max(tab_each);
+        let tab_total = v.tabs.len() as f32 * tab_each;
+        let tab = v.tab.min(v.tabs.len().saturating_sub(1));
+        let mut tab_scroll = 0.0f32;
+        if tab_total > room {
+            // The tab shown in the middle of the column where it can be.
+            tab_scroll = (tab as f32 * tab_each + tab_each / 2.0 - room / 2.0).clamp(0.0, tab_total - room);
+        }
+        // The content beside the column: the rows, then the help (or the values to choose from)
+        // over the foot.
+        let cpad = x0 + pad;
+        let text_room = right - cpad;
+        let row_h = 40.0 * u;
+        let help_h = match &v.choosing {
+            Some(ch) => (76.0 * u + ch.options.len() as f32 * OPTION_EACH * u).clamp(216.0 * u, fh * 0.55),
+            None => 216.0 * u,
+        };
+        let help_top = foot_top - help_h;
+        // The list: section titles and rows.
+        let (list_top, list_bottom) = (body_top + SP2 * u, help_top - SP2 * u);
+        let mut ys: Vec<(f32, f32)> = Vec::with_capacity(v.lines.len());
+        let mut y = list_top;
+        for (i, l) in v.lines.iter().enumerate() {
+            let hgt = match l {
+                Line::Section(_) => {
+                    if i > 0 {
+                        y += SP3 * u;
+                    }
+                    32.0 * u
+                }
+                Line::Row(_) => row_h,
+            };
+            ys.push((y, y + hgt));
+            y += hgt;
+        }
+        let content_end = y;
+        // It scrolls to keep the row under the cursor (and its section's title) in sight, unless
+        // the wheel set it.
+        let mut scroll = 0.0f32;
+        if let Some(&(_, end)) = ys.get(v.picked) {
+            let first = if v.picked > 0 && matches!(v.lines[v.picked - 1], Line::Section(_)) { v.picked - 1 } else { v.picked };
+            if end > list_bottom {
+                scroll = end - list_bottom;
+            }
+            if ys[first].0 - scroll < list_top {
+                scroll = ys[first].0 - list_top;
+            }
+        }
+        let max_scroll = (content_end - list_bottom).max(0.0);
+        if let Some(wheel) = v.scroll {
+            scroll = wheel * u;
+        }
+        scroll = scroll.clamp(0.0, max_scroll);
+        Some(Frame {
+            u,
+            pw,
+            fw,
+            fh,
+            hair,
+            pad,
+            right,
+            head_h,
+            body_top,
+            foot_top,
+            tabs_w,
+            x0,
+            tab_pad,
+            tab_each,
+            tab_top,
+            tab_bottom,
+            tab_scroll,
+            tab_total,
+            tab,
+            cpad,
+            text_room,
+            help_top,
+            help_bottom: foot_top - SP3 * u,
+            list_top,
+            list_bottom,
+            ys,
+            content_end,
+            scroll,
+            max_scroll,
+        })
+    }
+
+    /// Tab `i`'s place in the column (its top and bottom), `None` while it is scrolled out.
+    fn tab_span(&self, i: usize) -> Option<(f32, f32)> {
+        let y0 = self.tab_top + i as f32 * self.tab_each - self.tab_scroll;
+        let y1 = y0 + self.tab_each;
+        (y0 >= self.tab_top - 0.5 && y1 <= self.tab_bottom + 0.5).then_some((y0, y1))
+    }
+
+    /// Line `i`'s place in the list as it is scrolled (top and bottom), `None` while it is not
+    /// wholly in sight.
+    fn line_span(&self, i: usize) -> Option<(f32, f32)> {
+        let &(y0, y1) = self.ys.get(i)?;
+        let (y0, y1) = (y0 - self.scroll, y1 - self.scroll);
+        (y0 >= self.list_top - 0.5 && y1 <= self.list_bottom + 0.5).then_some((y0, y1))
+    }
+
+    /// The values being chosen from: the first shown, how many fit, and where the first is.
+    fn option_window(&self, v: &MenuView, ch: &Choosing) -> (usize, usize, f32) {
+        let note_h = if v.note.is_some() { 22.0 * self.u } else { 0.0 };
+        let start = self.help_top + self.hair + SP4 * self.u + 20.0 * self.u + 30.0 * self.u;
+        let each = OPTION_EACH * self.u;
+        let fits = (((self.help_bottom - note_h) - start) / each).floor().max(1.0) as usize;
+        let first = ch.cursor.saturating_sub(fits / 2).min(ch.options.len().saturating_sub(fits));
+        (first, fits, start)
+    }
+
+    /// The question's card and its two buttons (the "yes" key and word, then the "no"), as they
+    /// are drawn: the card, the buttons' places and the line they sit on. `None` without a
+    /// question or without the letters.
+    fn question(&self, v: &MenuView) -> Option<Question> {
+        let q = v.confirm.as_ref()?;
+        if !text::ready() {
+            return None;
+        }
+        let u = self.u;
+        let side = self.pad.max((self.fw - (CONTENT_W - 48.0) * u) / 2.0);
+        let (x0, x1) = (side, self.fw - side);
+        let inner = x1 - x0 - 2.0 * SP5 * u;
+        let lines = wrap(&q.text, SMALL.at(u), inner);
+        let card_h = SP5 * u + 22.0 * u + SP2 * u + lines.len() as f32 * 19.0 * u + SP5 * u + 28.0 * u + SP5 * u;
+        let y0 = (self.fh - card_h) / 2.0;
+        let mid = y0 + SP5 * u + 22.0 * u + SP2 * u + lines.len() as f32 * 19.0 * u + SP5 * u + 14.0 * u;
+        let mut x = x0 + SP5 * u;
+        let mut buttons = [Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }; 2];
+        for (n, (key, label)) in [(Key::Confirm, &q.yes), (Key::Back, &q.no)].into_iter().enumerate() {
+            let start = x;
+            x += key_width(key, v.device, &v.keys, u) + SP2 * u;
+            x += text::width(label, Style::new(13.0, Weight::Medium).at(u));
+            buttons[n] = Rect { x0: start, y0: mid - 14.0 * u, x1: x, y1: mid + 14.0 * u };
+            x += SP5 * u;
+        }
+        Some(Question { card: Rect { x0, y0, x1, y1: y0 + card_h }, lines, buttons, mid, inner })
+    }
+}
+
+/// The question over the panel, laid out.
+struct Question {
+    card: Rect,
+    lines: Vec<String>,
+    /// "Yes", then "no": the key, its word and the room around them.
+    buttons: [Rect; 2],
+    mid: f32,
+    inner: f32,
+}
+
+/// What is under the point `(x, y)` of the panel's own pixels for an output `w` x `h`, and how
+/// the list scrolls. `None` for an output too small to paint. Read from the same measures as
+/// [`paint`], so what is under the pointer is what it shows.
+pub fn locate(v: &MenuView, w: u32, h: u32, x: f32, y: f32) -> Option<Pointed> {
+    let f = Frame::new(v, w, h)?;
+    let units = |px: f32| px / f.u;
+    let mut pointed = Pointed { hit: None, scroll: units(f.scroll), max_scroll: units(f.max_scroll) };
+    if x < 0.0 || y < 0.0 || x >= f.fw || y >= f.fh {
+        return Some(pointed);
+    }
+    pointed.hit = Some(hit_in(v, &f, x, y));
+    Some(pointed)
+}
+
+fn hit_in(v: &MenuView, f: &Frame, x: f32, y: f32) -> Hit {
+    // A question over the panel takes everything: its two buttons, else nothing.
+    if v.confirm.is_some() {
+        if let Some(q) = f.question(v) {
+            if q.buttons[0].has(x, y) {
+                return Hit::Yes;
+            }
+            if q.buttons[1].has(x, y) {
+                return Hit::No;
+            }
+        }
+        return Hit::Panel;
+    }
+    if x < f.tabs_w {
+        for i in 0..v.tabs.len() {
+            if let Some((y0, y1)) = f.tab_span(i)
+                && y >= y0
+                && y < y1
+            {
+                return Hit::Tab(i);
+            }
+        }
+        return Hit::Panel;
+    }
+    if let Some(ch) = &v.choosing
+        && y >= f.help_top
+    {
+        let (first, fits, start) = f.option_window(v, ch);
+        let each = OPTION_EACH * f.u;
+        for n in first..(first + fits).min(ch.options.len()) {
+            let y0 = start + (n - first) as f32 * each;
+            if x >= f.x0 && y >= y0 && y < y0 + each {
+                return Hit::Option(n);
+            }
+        }
+        return Hit::Panel;
+    }
+    if x >= f.x0 && y >= f.list_top && y < f.list_bottom {
+        let mut row = 0;
+        for (i, line) in v.lines.iter().enumerate() {
+            if matches!(line, Line::Row(_)) {
+                if let Some((y0, y1)) = f.line_span(i)
+                    && y >= y0
+                    && y < y1
+                {
+                    return Hit::Row(row);
+                }
+                row += 1;
+            }
+        }
+    }
+    Hit::Panel
+}
+
+/// What the pointer is over, given where it is in the window as a fraction of its width and
+/// height (0 to 1 each), for the menu as last shown. The picture is laid on the output as the
+/// overlay lays it: against the right edge, in the middle of the height, squeezed as the window
+/// stretches the output. `None` when no menu is shown.
+pub fn pointed(across: f32, down: f32) -> Option<Pointed> {
+    let view = asked().view.clone()?;
+    let (w, h) = super::super::last_output();
+    let (fx, fy) = super::super::squeeze_of(w, h);
+    let (fx, fy) = (fx as f32 / 4096.0, fy as f32 / 4096.0);
+    let pw = panel_width(w, h, view.text_scale.clamp(0.8, 1.6));
+    // The picture as it is drawn: `squeeze` rounds both its sides.
+    let (dw, dh) = (((pw as f32 * fx).round() as u32).clamp(1, pw), ((h as f32 * fy).round() as u32).clamp(1, h));
+    let (left, top) = ((w - dw.min(w)) as f32, (h.saturating_sub(dh) / 2) as f32);
+    let (bx, by) = (across * w as f32, down * h as f32);
+    locate(&view, w, h, (bx - left) / fx, (by - top) / fy)
+}
+
 /// The panel for an output `w` x `h`: its size and pixels, straight alpha.
 ///
 /// The head (the runner's name, version, frame rate) and the foot (the buttons) span the panel;
 /// between them the tabs are listed down a column at the left, the one shown marked as the row
 /// under the cursor is, and the tab's rows with the help under them fill the rest.
 pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
-    if w < 320 || h < 240 || !text::ready() {
+    if !text::ready() {
         return None;
     }
-    let u = h as f32 / 1080.0 * v.text_scale.clamp(0.8, 1.6);
-    let pw = panel_width(w, h, v.text_scale.clamp(0.8, 1.6));
-    let (fw, fh) = (pw as f32, h as f32);
+    let frame = Frame::new(v, w, h)?;
+    let Frame { u, pw, fw, fh, hair, pad, right, head_h, body_top, foot_top, tabs_w, x0, tab_pad, cpad, text_room, help_top, help_bottom, .. } = frame;
+    let (top, bottom, content_end, scroll) = (frame.list_top, frame.list_bottom, frame.content_end, frame.scroll);
     let mut c = Canvas::new(pw, h);
-    let hair = u.round().max(1.0);
-    let pad = SP5 * u;
-    let right = fw - pad;
     c.fill(BG, (1.0 - f32::from(v.see.min(80)) / 100.0).max(0.2));
     // The edge against the game.
     c.rect(0.0, 0.0, hair, fh, WHITE, LINE2);
 
     // The head: name and version on the left, the frame rate on the right.
-    let head_h = 64.0 * u;
     let base = 40.0 * u;
     let name_w = c.text(pad, base, &v.name, HEAD.at(u).tracked(-0.01), T1, 1.0);
     let mut room_end = right;
@@ -291,14 +633,11 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         c.text(pad + name_w + SP2 * u, base, &shown, SMALL.at(u), T3, 1.0);
     }
     c.rect(0.0, head_h, fw, head_h + hair, WHITE, LINE);
-    let body_top = head_h + hair;
 
     // The foot: the buttons, named for the device last used.
-    let foot_h = 52.0 * u;
-    let foot_top = fh - foot_h;
     c.rect(0.0, foot_top, fw, foot_top + hair, WHITE, LINE);
     {
-        let mid = foot_top + foot_h / 2.0;
+        let mid = foot_top + (fh - foot_top) / 2.0;
         let style = SMALL.at(u);
         let mut x = pad;
         for (key, label) in &v.hints {
@@ -314,106 +653,61 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     // The tabs' column: the keys that turn them at its top, then every tab, one under the other;
     // the one shown on the lighter band with the accent's bar. More tabs than room: the column
     // scrolls to keep the one shown in sight, a thin bar at its right saying how far.
-    let tabs_w = (TABS_W * u).min(fw * 0.32).round();
-    let x0 = tabs_w + hair;
     c.rect(hair, body_top, tabs_w, foot_top, WHITE, 0.025);
     c.rect(tabs_w, body_top, x0, foot_top, WHITE, LINE);
-    let tab_pad = (SP4 + SP1) * u;
     {
         let keys_mid = body_top + 26.0 * u;
         draw_key(&mut c, tab_pad, keys_mid, Key::Tabs, v.device, &v.keys, u);
-        let each = 36.0 * u;
-        let (top, bottom) = (body_top + 52.0 * u, foot_top - SP2 * u);
-        let room = (bottom - top).max(each);
-        let total = v.tabs.len() as f32 * each;
-        let tab = v.tab.min(v.tabs.len().saturating_sub(1));
-        let mut scroll = 0.0f32;
-        if total > room {
-            // The tab shown in the middle of the column where it can be.
-            scroll = (tab as f32 * each + each / 2.0 - room / 2.0).clamp(0.0, total - room);
-        }
+        let (tab_top, tab_bottom, total, scroll, tab) = (frame.tab_top, frame.tab_bottom, frame.tab_total, frame.tab_scroll, frame.tab);
+        let room = (tab_bottom - tab_top).max(frame.tab_each);
         for (i, name) in v.tabs.iter().enumerate() {
-            let y0 = top + i as f32 * each - scroll;
-            let y1 = y0 + each;
-            if y0 < top - 0.5 || y1 > bottom + 0.5 {
-                continue;
-            }
+            let Some((y0, y1)) = frame.tab_span(i) else { continue };
             let shown = i == tab;
             let mid = (y0 + y1) / 2.0;
             if shown {
                 c.rounded(8.0 * u, y0 + 2.0 * u, tabs_w - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
                 c.rounded(8.0 * u, y0 + 10.0 * u, 11.0 * u, y1 - 10.0 * u, 1.5 * u, ACCENT, 1.0);
+            } else if v.hover == Some(Hit::Tab(i)) {
+                c.rounded(8.0 * u, y0 + 2.0 * u, tabs_w - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
             }
             let style = if shown { BODY_STRONG.at(u) } else { BODY.at(u) };
             let label = fit(name, style, tabs_w - tab_pad - SP3 * u);
             c.text(tab_pad, mid + text::cap_height(style.size) / 2.0, &label, style, if shown { T1 } else { T2 }, 1.0);
         }
         if total > room {
-            let t0 = top + room * (scroll / total);
-            let t1 = (t0 + room * room / total).min(bottom);
+            let t0 = tab_top + room * (scroll / total);
+            let t1 = (t0 + room * room / total).min(tab_bottom);
             c.rounded(tabs_w - 5.0 * u, t0, tabs_w - 3.0 * u, t1, 1.0 * u, WHITE, 0.16);
         }
     }
 
     // The content beside the column: the rows, then the help (or the values to choose from) over
     // the foot.
-    let cpad = x0 + pad;
-    let text_room = right - cpad;
-    let row_h = 40.0 * u;
-    let help_h = match &v.choosing {
-        Some(ch) => (76.0 * u + ch.options.len() as f32 * 32.0 * u).clamp(216.0 * u, fh * 0.55),
-        None => 216.0 * u,
-    };
-    let help_top = foot_top - help_h;
     c.rect(x0, help_top, fw, help_top + hair, WHITE, LINE);
 
-    // The list: section titles and rows; it scrolls to keep the row under the cursor (and its
-    // section's title) in sight.
-    let (top, bottom) = (body_top + SP2 * u, help_top - SP2 * u);
-    let mut ys: Vec<(f32, f32)> = Vec::with_capacity(v.lines.len());
-    let mut y = top;
-    for (i, l) in v.lines.iter().enumerate() {
-        let hgt = match l {
-            Line::Section(_) => {
-                if i > 0 {
-                    y += SP3 * u;
-                }
-                32.0 * u
-            }
-            Line::Row(_) => row_h,
-        };
-        ys.push((y, y + hgt));
-        y += hgt;
-    }
-    let content_end = y;
-    let mut scroll = 0.0f32;
-    if let Some(&(_, end)) = ys.get(v.picked) {
-        let first = if v.picked > 0 && matches!(v.lines[v.picked - 1], Line::Section(_)) { v.picked - 1 } else { v.picked };
-        if end > bottom {
-            scroll = end - bottom;
-        }
-        if ys[first].0 - scroll < top {
-            scroll = ys[first].0 - top;
-        }
-    }
-    scroll = scroll.clamp(0.0, (content_end - bottom).max(0.0));
+    // The list: section titles and rows.
     let label_style = BODY.at(u);
     let value_style = BODY.at(u);
-    for (i, (line, &(y0, y1))) in v.lines.iter().zip(&ys).enumerate() {
-        let (y0, y1) = (y0 - scroll, y1 - scroll);
-        if y0 < top - 0.5 || y1 > bottom + 0.5 {
-            continue;
+    let mut row_no = 0usize;
+    for (i, line) in v.lines.iter().enumerate() {
+        let this_row = row_no;
+        if matches!(line, Line::Row(_)) {
+            row_no += 1;
         }
+        let Some((y0, y1)) = frame.line_span(i) else { continue };
         match line {
             Line::Section(title) => {
                 // Not left at the foot without its first row.
-                if ys.get(i + 1).is_some_and(|&(_, next)| next - scroll > bottom + 0.5) {
+                if frame.ys.get(i + 1).is_some_and(|&(_, next)| next - scroll > bottom + 0.5) {
                     continue;
                 }
                 let style = CAPTION.at(u).tracked(0.08);
                 c.text(cpad, y1 - 10.0 * u, &title.to_uppercase(), style, T3, 1.0);
             }
-            Line::Row(row) => draw_row(&mut c, row, i == v.picked, (y0, y1), (x0, cpad, right), u, label_style, value_style),
+            Line::Row(row) => {
+                let hovered = v.hover == Some(Hit::Row(this_row));
+                draw_row(&mut c, row, i == v.picked, hovered, (y0, y1), (x0, cpad, right), u, label_style, value_style)
+            }
         }
     }
     // More above or below: a thin bar at the right as long as the part shown.
@@ -427,7 +721,6 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 
     // The help, or the values.
     let mut hy = help_top + hair + SP4 * u;
-    let help_bottom = foot_top - SP3 * u;
     let note_h = if v.note.is_some() { 22.0 * u } else { 0.0 };
     match &v.choosing {
         Some(ch) => {
@@ -437,15 +730,16 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
             let t = fit(&ch.title, TITLE.at(u), text_room);
             c.text(cpad, hy + 16.0 * u, &t, TITLE.at(u), T1, 1.0);
             hy += 30.0 * u;
-            let each = 32.0 * u;
-            let fits = (((help_bottom - note_h) - hy) / each).floor().max(1.0) as usize;
-            let first = ch.cursor.saturating_sub(fits / 2).min(ch.options.len().saturating_sub(fits));
+            let each = OPTION_EACH * u;
+            let (first, fits, _) = frame.option_window(v, ch);
             for (n, (name, current)) in ch.options.iter().enumerate().skip(first).take(fits) {
                 let (y0, y1) = (hy, hy + each);
                 let mid = (y0 + y1) / 2.0;
                 if n == ch.cursor {
                     c.rounded(x0 + 8.0 * u, y0 + 1.0 * u, fw - 8.0 * u, y1 - 1.0 * u, R1 * u, WHITE, HOVER);
                     c.rounded(x0 + 8.0 * u, y0 + 8.0 * u, x0 + 11.0 * u, y1 - 8.0 * u, 1.5 * u, ACCENT, 1.0);
+                } else if v.hover == Some(Hit::Option(n)) {
+                    c.rounded(x0 + 8.0 * u, y0 + 1.0 * u, fw - 8.0 * u, y1 - 1.0 * u, R1 * u, WHITE, HOVER);
                 }
                 c.ring(cpad + 7.0 * u, mid, 6.0 * u, (1.5 * u).max(1.0), if *current { T1 } else { T3 }, 1.0);
                 if *current {
@@ -508,29 +802,24 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     }
 
     // A question over everything.
-    if let Some(q) = &v.confirm {
+    if let (Some(q), Some(ask)) = (&v.confirm, frame.question(v)) {
         c.rect(0.0, 0.0, fw, fh, BG, 0.72);
-        let (x0, x1) = (pad.max((fw - (CONTENT_W - 48.0) * u) / 2.0), fw - pad.max((fw - (CONTENT_W - 48.0) * u) / 2.0));
-        let inner = x1 - x0 - 2.0 * SP5 * u;
-        let text_lines = wrap(&q.text, SMALL.at(u), inner);
-        let card_h = SP5 * u + 22.0 * u + SP2 * u + text_lines.len() as f32 * 19.0 * u + SP5 * u + 28.0 * u + SP5 * u;
-        let y0 = (fh - card_h) / 2.0;
-        c.rounded(x0, y0, x1, y0 + card_h, R3 * u, S1, 1.0);
-        c.rounded_line(x0, y0, x1, y0 + card_h, R3 * u, hair, WHITE, LINE2);
+        let Rect { x0, y0, x1, y1 } = ask.card;
+        c.rounded(x0, y0, x1, y1, R3 * u, S1, 1.0);
+        c.rounded_line(x0, y0, x1, y1, R3 * u, hair, WHITE, LINE2);
         let mut y = y0 + SP5 * u;
-        let t = fit(&q.title, TITLE.at(u), inner);
+        let t = fit(&q.title, TITLE.at(u), ask.inner);
         c.text(x0 + SP5 * u, y + 15.0 * u, &t, TITLE.at(u), T1, 1.0);
         y += 22.0 * u + SP2 * u;
-        for l in &text_lines {
+        for l in &ask.lines {
             c.text(x0 + SP5 * u, y + 13.0 * u, l, SMALL.at(u), T2, 1.0);
             y += 19.0 * u;
         }
-        y += SP5 * u;
-        let mid = y + 14.0 * u;
-        let mut x = x0 + SP5 * u;
-        for (key, label) in [(Key::Confirm, &q.yes), (Key::Back, &q.no)] {
+        let mid = ask.mid;
+        for (n, (key, label)) in [(Key::Confirm, &q.yes), (Key::Back, &q.no)].into_iter().enumerate() {
+            let mut x = ask.buttons[n].x0;
             x += draw_key(&mut c, x, mid, key, v.device, &v.keys, u) + SP2 * u;
-            x += c.text(x, mid + text::cap_height(13.0 * u) / 2.0, label, Style::new(13.0, Weight::Medium).at(u), T1, 1.0) + SP5 * u;
+            c.text(x, mid + text::cap_height(13.0 * u) / 2.0, label, Style::new(13.0, Weight::Medium).at(u), T1, 1.0);
         }
     }
     Some((pw, h, c.finish()))
@@ -539,13 +828,15 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 /// A row of the list between `y0` and `y1`; `x` is where the content's column starts, where its
 /// text starts and where it ends.
 #[allow(clippy::too_many_arguments)]
-fn draw_row(c: &mut Canvas, row: &Row, picked: bool, (y0, y1): (f32, f32), (column, pad, right): (f32, f32, f32), u: f32, label_style: Style, value_style: Style) {
+fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f32, f32), (column, pad, right): (f32, f32, f32), u: f32, label_style: Style, value_style: Style) {
     let fw = c.w as f32;
     let mid = (y0 + y1) / 2.0;
     let base = mid + text::cap_height(label_style.size) / 2.0;
     if picked {
         c.rounded(column + 8.0 * u, y0 + 2.0 * u, fw - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
         c.rounded(column + 8.0 * u, y0 + 11.0 * u, column + 11.0 * u, y1 - 11.0 * u, 1.5 * u, ACCENT, 1.0);
+    } else if hovered {
+        c.rounded(column + 8.0 * u, y0 + 2.0 * u, fw - 8.0 * u, y1 - 2.0 * u, R1 * u, WHITE, HOVER);
     }
     let label_colour = if row.dim { T3 } else { T1 };
     let value_colour = if row.dim { T3 } else if picked { T1 } else { T2 };
@@ -717,3 +1008,228 @@ fn ask_for(w: u32, h: u32) {
         WAKE.notify_all();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(label: &str) -> Line {
+        Line::Row(Row { label: label.into(), value: "v".into(), control: Control::Choice { many: true }, dim: false, dot: None })
+    }
+
+    /// Seven tabs, two sections of `n` rows each; the cursor on the first row.
+    fn view(n: usize) -> MenuView {
+        let mut lines = vec![Line::Section("A".into())];
+        lines.extend((0..n).map(|i| row(&format!("a{i}"))));
+        lines.push(Line::Section("B".into()));
+        lines.extend((0..n).map(|i| row(&format!("b{i}"))));
+        MenuView {
+            name: "T2".into(),
+            version: "1".into(),
+            fps: None,
+            paused: None,
+            tabs: (0..7).map(|i| format!("Onglet {i}")).collect(),
+            tab: 0,
+            lines,
+            picked: 1,
+            help: Help::default(),
+            choosing: None,
+            hints: vec![],
+            device: Device::Keyboard,
+            keys: KeyNames::default(),
+            note: None,
+            confirm: None,
+            see: 20,
+            text_scale: 1.0,
+            hover: None,
+            scroll: None,
+        }
+    }
+
+    const OUT: (u32, u32) = (1920, 1080);
+
+    /// Every point of the panel, as a grid, and what is under it.
+    fn scan(v: &MenuView, w: u32, h: u32) -> Vec<(f32, f32, Option<Hit>)> {
+        let f = Frame::new(v, w, h).expect("a frame");
+        let mut out = Vec::new();
+        let mut y = 0.0;
+        while y < f.fh {
+            let mut x = 0.0;
+            while x < f.fw {
+                out.push((x, y, locate(v, w, h, x, y).expect("located").hit));
+                x += 4.0;
+            }
+            y += 4.0;
+        }
+        out
+    }
+
+    /// The pointer finds the tab, the row and the choice where they are drawn: every tab's band,
+    /// every visible row's, nothing on a section's title, the head or the foot.
+    #[test]
+    fn the_pointer_finds_the_tabs_and_rows_where_they_are_laid_out() {
+        let v = view(3);
+        let f = Frame::new(&v, OUT.0, OUT.1).unwrap();
+        for i in 0..7 {
+            let (y0, y1) = f.tab_span(i).expect("every tab is in sight");
+            assert_eq!(locate(&v, OUT.0, OUT.1, 40.0, (y0 + y1) / 2.0).unwrap().hit, Some(Hit::Tab(i)));
+            assert_eq!(locate(&v, OUT.0, OUT.1, 40.0, y0 + 1.0).unwrap().hit, Some(Hit::Tab(i)));
+            assert_eq!(locate(&v, OUT.0, OUT.1, 40.0, y1 - 1.0).unwrap().hit, Some(Hit::Tab(i)));
+        }
+        // Rows count without the sections' titles: a0..a2 are 0..2, b0..b2 are 3..5.
+        let mut row = 0;
+        for (i, line) in v.lines.iter().enumerate() {
+            let (y0, y1) = f.line_span(i).expect("all of it is in sight");
+            let at = locate(&v, OUT.0, OUT.1, f.x0 + 200.0, (y0 + y1) / 2.0).unwrap().hit;
+            match line {
+                Line::Row(_) => {
+                    assert_eq!(at, Some(Hit::Row(row)), "line {i}");
+                    row += 1;
+                }
+                Line::Section(_) => assert_eq!(at, Some(Hit::Panel), "a section's title is not a row"),
+            }
+        }
+        assert_eq!(row, 6);
+        // The head, the foot and outside the panel.
+        assert_eq!(locate(&v, OUT.0, OUT.1, 300.0, 10.0).unwrap().hit, Some(Hit::Panel));
+        assert_eq!(locate(&v, OUT.0, OUT.1, 300.0, f.fh - 5.0).unwrap().hit, Some(Hit::Panel));
+        assert_eq!(locate(&v, OUT.0, OUT.1, -3.0, 300.0).unwrap().hit, None);
+        assert_eq!(locate(&v, OUT.0, OUT.1, f.fw + 3.0, 300.0).unwrap().hit, None);
+        assert!(locate(&v, 200, 100, 10.0, 10.0).is_none(), "too small to paint");
+    }
+
+    /// The rectangles are the drawing's own: the row lit by the pointer is the row the pointer
+    /// finds there, and no other pixel of the panel changes.
+    #[test]
+    fn the_lit_row_is_the_one_the_pointer_finds() {
+        if !text::ready() {
+            return;
+        }
+        let mut v = view(3);
+        v.picked = 1;
+        let plain = paint(&v, OUT.0, OUT.1).expect("painted");
+        v.hover = Some(Hit::Row(4));
+        let lit = paint(&v, OUT.0, OUT.1).expect("painted");
+        assert_eq!(plain.0, lit.0);
+        let pw = plain.0 as usize;
+        let mut rows_with_change = std::collections::BTreeSet::new();
+        for (n, (a, b)) in plain.2.iter().zip(&lit.2).enumerate() {
+            if a != b {
+                rows_with_change.insert(n / pw);
+            }
+        }
+        assert!(!rows_with_change.is_empty(), "the hover is drawn");
+        // Every changed pixel row is inside the band the pointer calls row 4, and every point of
+        // that band's middle column is row 4.
+        let f = Frame::new(&v, OUT.0, OUT.1).unwrap();
+        let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+        for (x, y, hit) in scan(&v, OUT.0, OUT.1) {
+            if hit == Some(Hit::Row(4)) {
+                assert!(x >= f.x0);
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+        assert!(top < bottom, "the row is found");
+        for y in &rows_with_change {
+            assert!((*y as f32) >= top - 4.0 && (*y as f32) <= bottom + 4.0, "pixel row {y} is outside {top}..{bottom}");
+        }
+        // And a tab: lit where the pointer finds it.
+        v.hover = Some(Hit::Tab(3));
+        let tab = paint(&v, OUT.0, OUT.1).expect("painted");
+        let (y0, y1) = f.tab_span(3).unwrap();
+        let changed: Vec<usize> = plain.2.iter().zip(&tab.2).enumerate().filter(|(_, (a, b))| a != b).map(|(n, _)| n / pw).collect();
+        assert!(!changed.is_empty());
+        assert!(changed.iter().all(|&y| (y as f32) >= y0 && (y as f32) <= y1), "{changed:?} vs {y0}..{y1}");
+    }
+
+    /// The wheel's scroll is the list's: it moves the rows the pointer finds, never past the ends,
+    /// and the picked row's own scroll gives way to it.
+    #[test]
+    fn the_wheel_scrolls_the_list_and_the_pointer_follows() {
+        let mut v = view(12);
+        let before = locate(&v, OUT.0, OUT.1, 400.0, 200.0).unwrap();
+        assert!(before.max_scroll > 0.0, "twelve rows and a section do not fit");
+        let f = Frame::new(&v, OUT.0, OUT.1).unwrap();
+        // The row at the pointer before.
+        let first = locate(&v, OUT.0, OUT.1, f.x0 + 100.0, f.list_top + 50.0).unwrap().hit;
+        v.scroll = Some(100.0);
+        let after = locate(&v, OUT.0, OUT.1, 400.0, 200.0).unwrap();
+        assert!((after.scroll - 100.0).abs() < 0.01, "{after:?}");
+        let moved = locate(&v, OUT.0, OUT.1, f.x0 + 100.0, f.list_top + 50.0).unwrap().hit;
+        assert_ne!(first, moved, "other rows are under the pointer");
+        v.scroll = Some(100_000.0);
+        assert_eq!(locate(&v, OUT.0, OUT.1, 400.0, 200.0).unwrap().scroll, before.max_scroll);
+        v.scroll = Some(-50.0);
+        assert_eq!(locate(&v, OUT.0, OUT.1, 400.0, 200.0).unwrap().scroll, 0.0);
+        // A row only half in sight is not there for the pointer, as it is not drawn.
+        v.scroll = Some(10.0);
+        let f = Frame::new(&v, OUT.0, OUT.1).unwrap();
+        let (shown, hidden): (Vec<_>, Vec<_>) = (0..v.lines.len()).partition(|&i| f.line_span(i).is_some());
+        assert!(!hidden.is_empty() && !shown.is_empty());
+    }
+
+    /// The values being chosen from are found where they are drawn, the window following the
+    /// cursor.
+    #[test]
+    fn the_pointer_finds_the_values_being_chosen() {
+        let mut v = view(3);
+        v.choosing = Some(Choosing {
+            title: "t".into(),
+            caption: "c".into(),
+            options: (0..6).map(|i| (format!("v{i}"), i == 1)).collect(),
+            cursor: 2,
+        });
+        let f = Frame::new(&v, OUT.0, OUT.1).unwrap();
+        let (first, fits, start) = f.option_window(&v, v.choosing.as_ref().unwrap());
+        assert_eq!((first, fits > 0), (0, true));
+        for n in first..(first + fits).min(6) {
+            let y = start + (n - first) as f32 * OPTION_EACH * f.u + 5.0;
+            assert_eq!(locate(&v, OUT.0, OUT.1, f.x0 + 120.0, y).unwrap().hit, Some(Hit::Option(n)), "value {n}");
+        }
+        // The rows over the help are not reachable as rows while choosing... they stay rows (a click
+        // there cancels the choice), but the help's area gives values only.
+        assert_eq!(locate(&v, OUT.0, OUT.1, f.x0 + 120.0, f.help_top + 6.0).unwrap().hit, Some(Hit::Panel));
+    }
+
+    /// The question's two buttons are found where they are drawn, and nothing else is.
+    #[test]
+    fn the_pointer_finds_the_questions_buttons_and_nothing_under_it() {
+        if !text::ready() {
+            return;
+        }
+        let mut v = view(3);
+        v.confirm = Some(Confirm { title: "Reset?".into(), text: "All the tab goes back to its defaults.".into(), yes: "Yes".into(), no: "No".into() });
+        let f = Frame::new(&v, OUT.0, OUT.1).unwrap();
+        let q = f.question(&v).expect("a question");
+        let mid = |r: Rect| ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
+        let (x, y) = mid(q.buttons[0]);
+        assert_eq!(locate(&v, OUT.0, OUT.1, x, y).unwrap().hit, Some(Hit::Yes));
+        let (x, y) = mid(q.buttons[1]);
+        assert_eq!(locate(&v, OUT.0, OUT.1, x, y).unwrap().hit, Some(Hit::No));
+        assert!(q.buttons[0].x1 <= q.buttons[1].x0, "the buttons do not overlap");
+        assert!(q.card.x0 <= q.buttons[0].x0 && q.buttons[1].x1 <= q.card.x1 && q.card.y0 <= q.buttons[0].y0 && q.buttons[0].y1 <= q.card.y1);
+        // The tabs and rows are out of reach while it is asked.
+        assert_eq!(locate(&v, OUT.0, OUT.1, 40.0, f.tab_span(2).unwrap().0 + 4.0).unwrap().hit, Some(Hit::Panel));
+        assert_eq!(locate(&v, OUT.0, OUT.1, f.x0 + 200.0, f.list_top + 50.0).unwrap().hit, Some(Hit::Panel));
+    }
+
+    /// The same at every usual output and text size: the tab bands are the ones drawn.
+    #[test]
+    fn the_layout_follows_the_output_and_the_text_size() {
+        for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3440, 1440), (3840, 2160)] {
+            for scale in [1.0, 1.4] {
+                let mut v = view(3);
+                v.text_scale = scale;
+                let f = Frame::new(&v, w, h).unwrap();
+                assert!(f.pw as f32 <= w as f32 * 0.62 + 1.0);
+                for i in 0..v.tabs.len() {
+                    if let Some((y0, y1)) = f.tab_span(i) {
+                        assert_eq!(locate(&v, w, h, 30.0, (y0 + y1) / 2.0).unwrap().hit, Some(Hit::Tab(i)), "{w}x{h} x{scale}");
+                    }
+                }
+            }
+        }
+    }
+}
+

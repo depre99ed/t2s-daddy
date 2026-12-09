@@ -142,6 +142,8 @@ pub(crate) struct Settings {
     pub music_dir: PathBuf,
     /// Shuffle for the folder (Spotify's comes with the play command).
     pub shuffle: bool,
+    /// `LARP_RADIO_TITLE`: the track's name is shown when it changes.
+    pub title: bool,
 }
 
 /// What the radio asks of the player.
@@ -249,6 +251,9 @@ fn plan(memory: &mut Session, command: Command) -> Step {
 fn run(rx: Receiver<Command>, settings: Settings) {
     let mut memory = Session::default();
     let mut rec = super::reconcile::Reconciler::new(std::time::Instant::now());
+    // The track's name shown when it changes (`LARP_RADIO_TITLE`).
+    let title_wanted = settings.title;
+    let mut announcer = super::title::Announcer::default();
     // The mode is off: put the app's volume back once the music has faded out.
     let mut release = false;
     #[cfg(windows)]
@@ -257,9 +262,14 @@ fn run(rx: Receiver<Command>, settings: Settings) {
     let _ = settings;
     loop {
         // Nothing to watch: wait for a command. Else wake up for the next look at the player.
-        let received = match rec.due(std::time::Instant::now()) {
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(wait) => rx.recv_timeout(wait),
+        // While the music is wanted the track is looked at every so often, whatever the
+        // reconciliation has to watch.
+        let watching = title_wanted && super::drive::wanted();
+        let received = match (rec.due(std::time::Instant::now()), watching) {
+            (None, false) => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            (None, true) => rx.recv_timeout(super::title::EVERY),
+            (Some(wait), true) => rx.recv_timeout(wait.min(super::title::EVERY)),
+            (Some(wait), false) => rx.recv_timeout(wait),
         };
         let command = match received {
             Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
@@ -283,6 +293,11 @@ fn run(rx: Receiver<Command>, settings: Settings) {
                 }
                 #[cfg(not(windows))]
                 let _ = rec.step(std::time::Instant::now(), None);
+                #[cfg(windows)]
+                if watching && let Some(text) = announcer.step(be.title()) {
+                    tracing::info!(title = %text, "radio music: a new track");
+                    super::announce_title(&text);
+                }
                 continue;
             }
             Ok(command) => command,
@@ -451,6 +466,15 @@ mod backends {
                         p.pause();
                     }
                 }
+            }
+        }
+
+        /// What is playing: "Artist — Title" from Spotify's media session, or the folder player's
+        /// track (its tags, else its file's name); `None` when it cannot be read.
+        pub(super) fn title(&mut self) -> Option<String> {
+            match self.active {
+                Active::Spotify => self.app.title(),
+                Active::Folder => self.folder.as_ref().and_then(folder::Player::now_playing),
             }
         }
 
@@ -641,6 +665,14 @@ mod os {
         /// Whether the app's media session says it plays (`None`: no session).
         pub(super) fn is_playing(&mut self) -> Option<bool> {
             self.session().and_then(|s| Self::status(&s)).map(|st| st == Status::Playing)
+        }
+
+        /// The track the app's session says it plays: "Artist — Title".
+        pub(super) fn title(&mut self) -> Option<String> {
+            let session = self.session()?;
+            let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+            let (artist, title) = (props.Artist().ok()?.to_string(), props.Title().ok()?.to_string());
+            crate::radio::title::display(Some(&artist), Some(&title), None)
         }
 
         fn status(session: &Session) -> Option<Status> {
