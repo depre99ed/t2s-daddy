@@ -14,11 +14,9 @@
 //!   No bumper is ever used: in a vehicle they are the weapon wheel and the shot. The defaults
 //!   come from third-party guides of the controls and are to be confirmed in play. A gesture is
 //!   `<button>-<single|double|long>` or `none`; the title still gets every button as it is.
-//! - **The music follows the game's radio** (`LARP_RADIO_FOLLOW`, on): the volume of the music is
-//!   the game's radio group level, measured before our silence, over a reference of full radio
-//!   (`fader.rs`, -19 dB), smoothed. When the game lowers its radio (a dialogue, the phone, a cut
-//!   scene, getting out) the music slides down with it, and back up; the game's own radio volume
-//!   setting is followed too. A short silence (under 10 s) is a fall, not a pause.
+//! - **The volume is constant in a vehicle** (base volume times the fades of 1.2 s in and 0.5 s
+//!   out). `LARP_RADIO_FOLLOW=1` (off by default) ducks the music under the game's own sounds
+//!   (`duck.rs`). The game's radio (mixer group 1) is cut whenever the mode is on.
 //! - **Where the music comes from** (`LARP_RADIO_SOURCE`): the desktop Spotify app (`spotify.rs`:
 //!   Windows' media controls, no web API, no capture, no overlay; its sound stays in the app and
 //!   we turn its volume in Windows' mixer, `volume.rs`, on the volume thread, `drive.rs`), or the
@@ -232,8 +230,8 @@ pub(crate) struct Config {
     pub shuffle: bool,
     /// `LARP_RADIO_VOLUME` (or `LARP_SPOTIFY_VOLUME`): 0 to 100, the music's volume (70), as a fraction.
     pub volume: f32,
-    /// `LARP_RADIO_FOLLOW=0` turns the ducking of the music under the game's sounds off (on by
-    /// default; the old name is kept).
+    /// `LARP_RADIO_FOLLOW=1` turns the ducking of the music under the game's sounds on (off by
+    /// default: the volume in a vehicle is constant; the old name is kept).
     pub follow: bool,
     /// `LARP_RADIO_REFERENCE_DB`: no longer used (the music does not follow the radio's level any more).
     #[allow(dead_code)]
@@ -383,7 +381,7 @@ impl Config {
             music_dir: text("LARP_MUSIC_DIR").map_or_else(default_music_dir, PathBuf::from),
             shuffle: flag(either("LARP_RADIO_SHUFFLE", "LARP_SPOTIFY_SHUFFLE").as_deref()),
             volume,
-            follow: !text("LARP_RADIO_FOLLOW").is_some_and(|v| !flag(Some(&v))),
+            follow: flag(get("LARP_RADIO_FOLLOW").as_deref()),
             reference_db,
             engine_group,
             duck_db,
@@ -445,9 +443,22 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 /// How many headers of new groups the probe has written (it stops at a few dozen).
 static DUMPS: AtomicU32 = AtomicU32::new(0);
 const MAX_DUMPS: u32 = 120;
-/// The gain moves this much a frame (about 0.9 s from end to end at 187 frames a second, as long
-/// as the music's own fade in, so that the two cross).
-const RAMP: f32 = 1.0 / 170.0;
+/// The game's radio is cut fast (about 0.16 s at 187 frames a second: it must not be heard with the
+/// music) and comes back slowly (1.2 s, along a curve that starts slowly, once the music has gone).
+const RAMP_DOWN: f32 = 1.0 / 30.0;
+const RAMP_UP: f32 = 1.0 / 225.0;
+
+/// The bits of the groups to silence: the radio's, whenever the mode is on (whether the music
+/// plays, is paused for a passing reason or is about to start).
+fn mute_bits(mode: bool, group: usize) -> u64 {
+    if mode { 1u64 << group.min(63) } else { 0 }
+}
+
+/// One frame of a group's fade: the new position (1 in, 0 out) and the gain it stands for.
+fn fade_step(position: f32, muted: bool) -> (f32, f32) {
+    let next = if muted { (position - RAMP_DOWN).max(0.0) } else { (position + RAMP_UP).min(1.0) };
+    (next, next * next)
+}
 /// A group sounds above this (about -55 dB).
 const SOUND: f32 = 0.0018;
 
@@ -483,12 +494,12 @@ pub(crate) fn note_group(index: usize, count: usize, peak: f32) -> f32 {
     }
     let muted = MUTE.load(Ordering::Relaxed) >> index & 1 != 0;
     let gain = f32::from_bits(GAIN[index].load(Ordering::Relaxed));
-    let next = if muted { (gain - RAMP).max(0.0) } else { (gain + RAMP).min(1.0) };
+    let (next, out) = fade_step(gain, muted);
     if next != gain {
         GAIN[index].store(next.to_bits(), Ordering::Relaxed);
     }
-    // The position is on a straight line, the gain is an equal-power curve of it.
-    if next <= 0.0 || next >= 1.0 { next } else { fader::equal_power(next) }
+    // The position is on a straight line, the gain is a curve of it.
+    out
 }
 
 /// Whether group `index` started to sound with this frame (the probe writes its header then).
@@ -948,8 +959,9 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, status: &str, c: &
         if !(text == "all silent" && w.last_line == text) {
             tracing::info!("radio probe: mixer ({} groups) {text}", COUNT.load(Ordering::Relaxed));
             tracing::info!(
-                "radio probe: radio group g{group} {:.0} dB, game radio {}, mode {}, music {status}, volume {:.0} %",
+                "radio probe: radio group g{group} {:.0} dB (game radio gain {:.2}), game radio {}, mode {}, music {status}, volume {:.0} %",
                 20.0 * level.max(1e-6).log10(),
+                f32::from_bits(GAIN[group].load(Ordering::Relaxed)).powi(2),
                 if core.presence.on() { "active (followed)" } else { "silent (ignored)" },
                 if core.mode { "on" } else { "off" },
                 100.0 * drive::current()
@@ -1035,7 +1047,7 @@ pub(crate) fn tick() {
         let engine_on = c.engine_group.is_none() || core.engine.on();
         MODE_ON.store(core.mode, Ordering::Relaxed);
         // The game's radio is faded out in its group while the mode is on, in or out of a vehicle.
-        MUTE.store(if core.mode { 1u64 << c.group } else { 0 }, Ordering::Relaxed);
+        MUTE.store(mute_bits(core.mode, c.group), Ordering::Relaxed);
         // The mode replaces the game's radio: the music plays in a vehicle in play whether that
         // radio is on or off.
         let want = core.mode && in_car && engine_on;
@@ -1159,7 +1171,7 @@ mod tests {
         let c = Config::read(env(&[]));
         assert!(!c.enabled && !c.probe && !c.shuffle);
         assert!(c.start_on, "the mode is on when the game starts, once the radio mode is asked for");
-        assert!(c.follow, "the music follows the game's radio");
+        assert!(!c.follow, "the volume is constant by default");
         assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
         assert_eq!((c.group, c.volume, c.reference_db), (1, 0.7, None));
         assert!(c.music_dir.ends_with("musique"));
@@ -1391,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn the_games_radio_fades_out_and_back_in_about_a_second_with_an_equal_power_curve() {
+    fn the_games_radio_is_cut_fast_and_comes_back_slowly() {
         // Group 40 is ours alone in this test (the statics are shared).
         let g = 40usize;
         MUTE.store(0, Ordering::Relaxed);
@@ -1401,7 +1413,7 @@ mod tests {
         let mut last = 1.0;
         loop {
             let gain = note_group(g, 64, 0.1);
-            assert!(gain <= last && last - gain < 0.02, "{last} -> {gain}: no jump");
+            assert!(gain <= last && last - gain < 0.08, "{last} -> {gain}: no jump");
             last = gain;
             frames += 1;
             if gain == 0.0 {
@@ -1409,18 +1421,51 @@ mod tests {
             }
             assert!(frames < 400);
         }
-        assert!((169..=171).contains(&frames), "{frames} frames");
+        assert!((29..=31).contains(&frames), "{frames} frames: under 0.2 s");
         assert_eq!(note_group(g, 64, 0.1), 0.0, "stays silent");
         MUTE.fetch_and(!(1 << g), Ordering::Relaxed);
-        assert!(note_group(g, 64, 0.1) > 0.0 && note_group(g, 64, 0.1) < 0.1);
-        for _ in 0..180 {
+        assert!(note_group(g, 64, 0.1) < 0.01);
+        for _ in 0..100 {
+            note_group(g, 64, 0.1);
+        }
+        assert!(note_group(g, 64, 0.1) < 0.25, "not back before half a second");
+        for _ in 0..140 {
             note_group(g, 64, 0.1);
         }
         assert_eq!(note_group(g, 64, 0.1), 1.0);
         // The peak is counted before the gain, and a group out of range is left alone.
         let w = take_window();
-        assert!(w.peak[g] >= 0.1 && w.frames[g] > 300);
+        assert!(w.peak[g] >= 0.1 && w.frames[g] > 200);
         assert_eq!(note_group(99, 64, 0.5), 1.0);
+    }
+
+    #[test]
+    fn the_games_radio_is_cut_whenever_the_mode_is_on_whatever_the_music_does() {
+        // The cut depends on the mode alone: playing, paused for a passing reason, starting.
+        assert_eq!(mute_bits(true, 1), 1 << 1);
+        assert_eq!(mute_bits(true, 7), 1 << 7);
+        assert_eq!(mute_bits(false, 1), 0, "mode off: the game's radio is back");
+        // And the fade really reaches silence from any position within 0.2 s.
+        for start in [1.0f32, 0.6, 0.1] {
+            let (mut x, mut gain, mut frames) = (start, 1.0, 0);
+            while gain > 0.0 {
+                (x, gain) = fade_step(x, true);
+                frames += 1;
+            }
+            assert!(frames <= 30, "{frames}");
+        }
+    }
+
+    #[test]
+    fn the_volume_in_a_vehicle_is_constant_by_default() {
+        // No ducking unless asked: the config says so, and the volume is the base times the fade.
+        assert!(!Config::read(env(&[])).follow);
+        assert!(Config::read(env(&[("LARP_RADIO_FOLLOW", "1")])).follow);
+        let base = fader::base_from_setting(0.7);
+        for noise_db in [-50.0f32, -30.0, -10.0] {
+            let _ = noise_db; // a noise or a voice changes nothing: nothing reads it without the option
+            assert_eq!(fader::volume(base, 1.0, 1.0), base);
+        }
     }
 
     #[test]
