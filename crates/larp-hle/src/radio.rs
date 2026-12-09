@@ -1,57 +1,60 @@
-//! Spotify as one of the game's radio stations, and the probe that finds out how the radio sounds.
+//! The radio mode: the game's radio replaced by the player's own music.
 //!
-//! Off unless asked: without `LARP_SPOTIFY=1` and without `LARP_RADIO_PROBE=1` nothing here runs,
-//! no thread starts, and the poll, the mixer and the vehicle code are as before.
+//! Off unless asked: without `LARP_RADIO_MUSIC=1` (or the older `LARP_SPOTIFY=1`) and without
+//! `LARP_RADIO_PROBE=1` nothing here runs, no thread starts, and the poll, the mixer and the
+//! vehicle code are as before.
 //!
-//! - The desktop Spotify app does the playing (`spotify.rs`: Windows' media controls, no web API,
-//!   no capture, no overlay) and its sound stays in the app. We only turn its volume in Windows'
-//!   mixer (`volume.rs`, `fader.rs`): a fade in on the station, a fade out and a pause on leaving
-//!   it, a duck, the volume asked for (`LARP_SPOTIFY_VOLUME`), and the volume put back as it was
-//!   when the game ends or dies.
-//! - Which station the player is on is read from the game's mixer (`tracker.rs`): the radio's
-//!   music sounds in mixer groups of its own. The station that becomes Spotify is learned: the
-//!   keyboard key `LARP_SPOTIFY_LEARN_KEY` (F3) makes the station that played in the last
-//!   seconds the Spotify station (written to `launcher.ini` as `LARP_SPOTIFY_STATION`). (The
-//!   pad cannot do it: LB and RB change station at once in a vehicle, and the radio goes quiet
-//!   while they are held.) The game's own music is faded out in those groups while Spotify plays
-//!   (the hook in `haptics.rs`).
-//! - Track skips: the keys `LARP_SPOTIFY_NEXT_KEY` (F2) and `LARP_SPOTIFY_PREV_KEY` (F1), and
-//!   on the pad two short presses of the d-pad's left on the Spotify station (the title still
-//!   gets both: the logs show that short presses of the d-pad's left do not change station).
-//!   No pad button is held back or changed: LB and RB are the title's.
+//! - **The mode** (`LARP_RADIO_START`, on by default): in a vehicle, the key `LARP_RADIO_MODE_KEY`
+//!   (F3) or two short presses of the d-pad's left turn it on and off (a short notice says which).
+//!   On, the game's radio is faded out in its mixer group (`LARP_RADIO_GROUP`, 1: the music of the
+//!   radio sounds there, see `radio-analyse.md`) and the player's music plays instead, with the
+//!   fades of the game's own radio. LB / RB (short press), or the keys `LARP_RADIO_PREV_KEY` (F1)
+//!   and `LARP_RADIO_NEXT_KEY` (F2), skip to the previous / next track; the game changes its
+//!   station beneath, which is silent anyway.
+//! - **Where the music comes from** (`LARP_RADIO_SOURCE`): the desktop Spotify app (`spotify.rs`:
+//!   Windows' media controls, no web API, no capture, no overlay; its sound stays in the app and
+//!   we turn its volume in Windows' mixer, `volume.rs`), or the audio files in `LARP_MUSIC_DIR`
+//!   (`folder.rs`, our own player). `auto`: Spotify when it runs, else the folder. Nothing is ever
+//!   downloaded.
+//! - **When it plays**: in a vehicle, in play, with the game's radio on (its group sounds): leaving
+//!   the vehicle, a pause, the menu, the map, a cut scene, the radio turned off in the game or
+//!   the station list held open end it with a fade out and a pause; it comes back with the
+//!   reason's end.
 //! - `LARP_RADIO_PROBE=1` writes to the log (info, prefix `radio probe:`): the seat, every pad
 //!   button, stick direction and key press with its duration, every second the mixer groups that
-//!   carry sound, when a station-like group starts and stops, the station the tracker follows,
-//!   and the words of a new group's header (to tell the stations apart later).
+//!   carry sound, when a group of the radio-like kind (13 to 61) starts and stops, and the
+//!   words of a new group's header.
 
 mod fader;
+mod folder;
+mod presence;
 mod spotify;
-mod tracker;
 mod volume;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use fader::DuckGuess;
-use spotify::{Command, Source};
+use presence::{GROUPS, Presence, Window};
+use spotify::{Command, Settings, Source, SourceKind};
 
 use crate::modules::gameinput::mouse::parse_vk;
-use tracker::{Context, Decision, Event, GROUPS, Inputs, Left, Tracker, Window};
 
 /// How long the vehicle state must stay the same before it is believed (the seat flickers when
 /// getting in and out).
 const SETTLE: Duration = Duration::from_millis(250);
-/// The tracker's pace.
+/// The tick's pace.
 const TICK: Duration = Duration::from_millis(50);
-/// How long the learning's notice shows.
-const NOTICE: Duration = Duration::from_millis(3500);
-/// A tap of the d-pad's left is at most this long, and the second comes at most this long after.
+/// How long the mode's notice shows.
+const NOTICE: Duration = Duration::from_millis(2500);
+/// A tap of a button is at most this long, and the second tap of a pair comes at most this long after.
 const TAP_MAX: Duration = Duration::from_millis(350);
 const TAP_GAP: Duration = Duration::from_millis(450);
 
 /// The pad's buttons by position (the same bits as the title's input reading; SDL's and
-/// XInput's pads alike, L1 / R1 on a PlayStation pad), with the names the settings take.
+/// XInput's pads alike, L1 / R1 on a PlayStation pad), with the names the probe prints.
 const BUTTONS: &[(&str, u32)] = &[
     ("MENU", 0x1),
     ("VIEW", 0x2),
@@ -68,8 +71,9 @@ const BUTTONS: &[(&str, u32)] = &[
     ("L3", 0x1000),
     ("R3", 0x2000),
 ];
+const UP: u32 = 0x40;
+const DOWN: u32 = 0x80;
 const LEFT: u32 = 0x100;
-const RIGHT: u32 = 0x200;
 const LB: u32 = 0x400;
 const RB: u32 = 0x800;
 
@@ -94,24 +98,29 @@ pub(crate) fn button_bit(name: &str) -> Option<u32> {
 /// The settings, as the environment gives them (the launcher writes them to `launcher.ini`).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Config {
-    /// `LARP_SPOTIFY=1`.
+    /// `LARP_RADIO_MUSIC=1` (or `LARP_SPOTIFY=1`).
     pub enabled: bool,
+    /// `LARP_RADIO_START`: the mode is on when the game starts (on by default).
+    pub start_on: bool,
+    /// `LARP_RADIO_SOURCE`: `auto`, `spotify` or `dossier`.
+    pub kind: SourceKind,
     /// `LARP_SPOTIFY_SOURCE`: empty, the liked songs; else a playlist.
     pub source: Source,
-    /// `LARP_SPOTIFY_SHUFFLE=1`.
+    /// `LARP_MUSIC_DIR`: the music folder (`musique` beside the runner).
+    pub music_dir: PathBuf,
+    /// `LARP_RADIO_SHUFFLE=1` (or `LARP_SPOTIFY_SHUFFLE=1`).
     pub shuffle: bool,
-    /// `LARP_SPOTIFY_STATION`: the mixer groups of the station that becomes Spotify (a mask,
-    /// `24` or `16,17,18`); `0`: not chosen yet.
-    pub stations: u64,
-    /// `LARP_SPOTIFY_VOLUME`: 0 to 100, the app's volume while the station plays (80).
+    /// `LARP_RADIO_VOLUME` (or `LARP_SPOTIFY_VOLUME`): 0 to 100, the music's volume (80).
     pub volume: f32,
-    /// `LARP_SPOTIFY_DUCK=1`: lower Spotify when the game lowers its radio (a guess, off by default).
+    /// `LARP_RADIO_DUCK=1`: lower the music when the game lowers its radio (a guess, off by default).
     pub duck: bool,
+    /// `LARP_RADIO_GROUP`: the mixer group of the game's radio (1).
+    pub group: usize,
     /// `LARP_RADIO_PROBE=1`.
     pub probe: bool,
-    /// `LARP_SPOTIFY_LEARN_KEY` (F3), `LARP_SPOTIFY_NEXT_KEY` (F2), `LARP_SPOTIFY_PREV_KEY` (F1):
+    /// `LARP_RADIO_MODE_KEY` (F3), `LARP_RADIO_NEXT_KEY` (F2), `LARP_RADIO_PREV_KEY` (F1):
     /// virtual keys; `None` for `none`.
-    pub learn_key: Option<u8>,
+    pub mode_key: Option<u8>,
     pub next_key: Option<u8>,
     pub prev_key: Option<u8>,
 }
@@ -127,60 +136,80 @@ fn flag(raw: Option<&str>) -> bool {
 }
 
 const DEFAULT_VOLUME: f32 = 0.8;
+const DEFAULT_GROUP: usize = 1;
+
+/// `musique` beside the runner.
+fn default_music_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("musique"))).unwrap_or_else(|| PathBuf::from("musique"))
+}
 
 impl Config {
     /// Reads the settings through `get` (the environment's lookup, or a test's).
     pub(crate) fn read(get: impl Fn(&str) -> Option<String>) -> Config {
+        let text = |name: &str| get(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        // A key of ours, else the older name it had when Spotify was all there was.
+        let either = |new: &str, old: &str| text(new).or_else(|| text(old));
         let source = match get("LARP_SPOTIFY_SOURCE") {
             None => Source::Liked,
             Some(raw) => spotify::parse_source_or_id(&raw).unwrap_or_else(|| {
-                tracing::warn!(value = %raw.trim(), "spotify radio: LARP_SPOTIFY_SOURCE is not a playlist link; the liked songs play instead");
+                tracing::warn!(value = %raw.trim(), "radio music: LARP_SPOTIFY_SOURCE is not a playlist link; the liked songs play instead");
                 Source::Liked
             }),
         };
-        let stations = match get("LARP_SPOTIFY_STATION") {
-            None => 0,
-            Some(v) if v.trim().is_empty() => 0,
-            Some(v) => tracker::parse_mask(&v).unwrap_or_else(|| {
-                tracing::warn!(value = %v.trim(), "spotify radio: LARP_SPOTIFY_STATION is not a list of mixer groups (15 to 61); not chosen");
-                0
+        let kind = match text("LARP_RADIO_SOURCE") {
+            None => SourceKind::Auto,
+            Some(v) => SourceKind::parse(&v).unwrap_or_else(|| {
+                tracing::warn!(value = %v, "radio music: LARP_RADIO_SOURCE is not auto, spotify or dossier; auto is used");
+                SourceKind::Auto
             }),
         };
-        let volume = match get("LARP_SPOTIFY_VOLUME").map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
+        let volume = match either("LARP_RADIO_VOLUME", "LARP_SPOTIFY_VOLUME") {
             None => DEFAULT_VOLUME,
             Some(v) => match v.parse::<f32>() {
                 Ok(n) if n.is_finite() => (n / 100.0).clamp(0.0, 1.0),
                 _ => {
-                    tracing::warn!(value = %v, "spotify radio: LARP_SPOTIFY_VOLUME is not a number from 0 to 100; 80 is used");
+                    tracing::warn!(value = %v, "radio music: the volume is not a number from 0 to 100; 80 is used");
                     DEFAULT_VOLUME
                 }
             },
         };
+        let group = match text("LARP_RADIO_GROUP") {
+            None => DEFAULT_GROUP,
+            Some(v) => match v.parse::<usize>() {
+                Ok(n) if n < GROUPS => n,
+                _ => {
+                    tracing::warn!(value = %v, "radio music: LARP_RADIO_GROUP is not a mixer group from 0 to 63; 1 is used");
+                    DEFAULT_GROUP
+                }
+            },
+        };
         let key = |name: &str, default: &str| -> Option<u8> {
-            let raw = get(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-            match raw.as_deref() {
+            match text(name).as_deref() {
                 None => parse_vk(default),
                 Some(v) if v.eq_ignore_ascii_case("none") => None,
                 Some(v) => match parse_vk(v) {
                     Some(vk) if !key_taken(vk) => Some(vk),
                     _ => {
-                        tracing::warn!(name, value = v, default, "spotify radio: not a key that is free (F5 to F12 are the runner's), the default stays");
+                        tracing::warn!(name, value = v, default, "radio music: not a key that is free (F5 to F12 are the runner's), the default stays");
                         parse_vk(default)
                     }
                 },
             }
         };
         Config {
-            enabled: flag(get("LARP_SPOTIFY").as_deref()),
+            enabled: flag(get("LARP_RADIO_MUSIC").as_deref()) || flag(get("LARP_SPOTIFY").as_deref()),
+            start_on: !text("LARP_RADIO_START").is_some_and(|v| !flag(Some(&v))),
+            kind,
             source,
-            shuffle: flag(get("LARP_SPOTIFY_SHUFFLE").as_deref()),
-            stations,
+            music_dir: text("LARP_MUSIC_DIR").map_or_else(default_music_dir, PathBuf::from),
+            shuffle: flag(either("LARP_RADIO_SHUFFLE", "LARP_SPOTIFY_SHUFFLE").as_deref()),
             volume,
-            duck: flag(get("LARP_SPOTIFY_DUCK").as_deref()),
+            duck: flag(either("LARP_RADIO_DUCK", "LARP_SPOTIFY_DUCK").as_deref()),
+            group,
             probe: flag(get("LARP_RADIO_PROBE").as_deref()),
-            learn_key: key("LARP_SPOTIFY_LEARN_KEY", "F3"),
-            next_key: key("LARP_SPOTIFY_NEXT_KEY", "F2"),
-            prev_key: key("LARP_SPOTIFY_PREV_KEY", "F1"),
+            mode_key: key("LARP_RADIO_MODE_KEY", "F3"),
+            next_key: key("LARP_RADIO_NEXT_KEY", "F2"),
+            prev_key: key("LARP_RADIO_PREV_KEY", "F1"),
         }
     }
 }
@@ -202,18 +231,18 @@ pub(crate) fn wants_vehicle_state() -> bool {
     c.enabled || c.probe
 }
 
-/// Whether the long press and the station watch are on.
+/// Whether the radio mode is on in the settings.
 pub(crate) fn spotify_on() -> bool {
     CONFIG.get().is_some_and(|c| c.enabled)
 }
 
-/// Whether the mixer's hook has anything to do (it measures every group, and fades the station's).
+/// Whether the mixer's hook has anything to do (it measures every group, and fades the radio's).
 pub(crate) fn mixer_wanted() -> bool {
     CONFIG.get().is_some_and(|c| c.enabled || c.probe)
 }
 
 // ---------------------------------------------------------------------------------------------
-// The mixer's side: what each group carried, and the silence in the station's groups. These run
+// The mixer's side: what each group carried, and the silence in the radio's group. These run
 // on the title's mixer thread, once per group and frame, and take no lock.
 
 /// The loudest sample of each group since the last tick, as f32 bits (a positive float's bits
@@ -238,7 +267,7 @@ const SOUND: f32 = 0.0018;
 
 /// One group's frame, from the mixer's output step: `index` of `count`, and the loudest sample of
 /// its channels (before anything of ours). Returns the gain the group is to be heard at now
-/// (1: leave it): the station's own music fades out while Spotify plays, and back in after.
+/// (1: leave it): the game's radio fades out while the music plays, and back in after.
 pub(crate) fn note_group(index: usize, count: usize, peak: f32) -> f32 {
     if index >= GROUPS {
         return 1.0;
@@ -281,7 +310,7 @@ fn take_window() -> Window {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The long press, the double tap and the learning chord.
+// The pad's gestures.
 
 /// Which way a track skip goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,6 +365,41 @@ impl DoubleTap {
     }
 }
 
+/// A short press of one button, told when it is let go, unless a button it could be a chord with
+/// (the other bumper, up, down: the menu's and the save's chords) was down during it. Only
+/// watched: the title gets the button as it is.
+#[derive(Debug, Default)]
+pub(crate) struct Tap {
+    down_at: Option<Instant>,
+    chord: bool,
+}
+
+impl Tap {
+    /// One poll: `down`, the button is held; `others`, a button that makes it a chord is.
+    pub(crate) fn step(&mut self, now: Instant, down: bool, others: bool, enabled: bool) -> bool {
+        if !enabled {
+            *self = Tap::default();
+            return false;
+        }
+        match (self.down_at, down) {
+            (None, true) => {
+                self.down_at = Some(now);
+                self.chord = others;
+                false
+            }
+            (Some(_), true) => {
+                self.chord |= others;
+                false
+            }
+            (Some(t), false) => {
+                self.down_at = None;
+                !std::mem::take(&mut self.chord) && now.saturating_duration_since(t) <= TAP_MAX
+            }
+            (None, false) => false,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The state the poll and the tick share.
 
@@ -375,25 +439,24 @@ impl Gate {
 }
 
 struct Core {
-    tracker: Tracker,
-    inputs: Inputs,
+    /// The radio mode: the player's music instead of the game's radio.
+    mode: bool,
+    presence: Presence,
     vehicle: Gate,
     duck: DuckGuess,
-    /// The buttons down on the pads at the last poll.
-    held: u32,
-    list_hold: bool,
-    last_tick: Option<Instant>,
-    /// Spotify plays (the last order sent).
+    /// The music plays (the last order sent).
     playing: bool,
-    tap: DoubleTap,
+    last_tick: Option<Instant>,
+    toggle_tap: DoubleTap,
+    lb: Tap,
+    rb: Tap,
     keys_down: [bool; 3],
     notice: Option<(u64, Instant)>,
-    /// What the probe knows between ticks.
     watch: Watch,
 }
 
 struct Watch {
-    /// The station-like groups sounding at the last tick, and since when.
+    /// The radio-like groups sounding at the last tick, and since when.
     sounding: u64,
     since: [Option<Instant>; GROUPS],
     /// The probe's second of mixer.
@@ -407,21 +470,24 @@ static CORE: Mutex<Option<Core>> = Mutex::new(None);
 fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> R {
     let mut guard = CORE.lock().unwrap_or_else(PoisonError::into_inner);
     let core = guard.get_or_insert_with(|| Core {
-        tracker: Tracker::new(config().stations),
-        inputs: Inputs::default(),
+        mode: config().start_on,
+        presence: Presence::default(),
         vehicle: Gate::default(),
         duck: DuckGuess::default(),
-        held: 0,
-        list_hold: false,
-        last_tick: None,
         playing: false,
-        tap: DoubleTap::default(),
+        last_tick: None,
+        toggle_tap: DoubleTap::default(),
+        lb: Tap::default(),
+        rb: Tap::default(),
         keys_down: [false; 3],
         notice: None,
         watch: Watch { sounding: 0, since: [None; GROUPS], second: vec![(0.0, 0); GROUPS], second_since: None, last_line: String::new() },
     });
     f(core)
 }
+
+/// The buttons down on the pads at the last poll (for the tick's probe).
+static HELD: AtomicU32 = AtomicU32::new(0);
 
 /// Whether the player is in a vehicle in play: no pause, menu, map or cut scene.
 fn in_vehicle() -> bool {
@@ -431,40 +497,51 @@ fn in_vehicle() -> bool {
 /// The poll's share while the F10 menu is open: the buttons are the menu's.
 pub(crate) fn idle() {
     with_core(|c| {
-        c.tap = DoubleTap::default();
+        c.toggle_tap = DoubleTap::default();
+        c.lb = Tap::default();
+        c.rb = Tap::default();
         c.keys_down = [false; 3];
     });
 }
 
-/// The poll's share (called with the buttons down on all pads, once per poll): two short presses
-/// of the d-pad's left on the Spotify station skip to the next track (sent to Spotify). The pads
-/// are not changed.
+/// The poll's share (called with the buttons down on all pads, once per poll): two short presses of
+/// the d-pad's left turn the mode on or off, a short press of LB / RB skips a track while it is
+/// on. The pads are not changed: the title gets every button as it is.
 pub(crate) fn filter(held: u32) {
     if !spotify_on() {
         return;
     }
     let now = Instant::now();
     let vehicle = in_vehicle();
-    let fire = with_core(|core| core.tap.step(now, held & LEFT != 0, core.tracker.playing() && vehicle));
-    if fire {
-        skip(Skip::Next);
+    let (toggle, skip) = with_core(|core| {
+        let toggle = core.toggle_tap.step(now, held & LEFT != 0, vehicle);
+        let active = core.mode && vehicle;
+        let prev = core.lb.step(now, held & LB != 0, held & (RB | UP | DOWN) != 0, active);
+        let next = core.rb.step(now, held & RB != 0, held & (LB | UP | DOWN) != 0, active);
+        (toggle, if prev { Some(Skip::Previous) } else if next { Some(Skip::Next) } else { None })
+    });
+    if toggle {
+        toggle_mode(now);
+    }
+    if let Some(which) = skip {
+        skip_track(which);
     }
 }
 
-fn skip(which: Skip) {
-    tracing::info!(?which, "spotify radio: track skip");
+fn skip_track(which: Skip) {
+    tracing::info!(?which, "radio music: track skip");
     spotify::send(match which {
         Skip::Previous => Command::Previous,
         Skip::Next => Command::Next,
     });
 }
 
-/// The poll's keys (every key down, virtual keys): the learning key makes the station that played
-/// in the last seconds the Spotify station, the next / previous keys skip a track on the Spotify
-/// station. Returns the keys the title is not given.
+/// The poll's keys (every key down, virtual keys): the mode key turns the mode on or off in a
+/// vehicle, the next / previous keys skip a track while it is on. Returns the keys the title is
+/// not given.
 pub(crate) fn keys(down: &[u8]) -> Vec<u8> {
     let c = config();
-    let wanted = [c.learn_key, c.next_key, c.prev_key];
+    let wanted = [c.mode_key, c.next_key, c.prev_key];
     let now = Instant::now();
     let vehicle = in_vehicle();
     let mut hide = Vec::new();
@@ -480,43 +557,90 @@ pub(crate) fn keys(down: &[u8]) -> Vec<u8> {
             }
         }
         core.keys_down = pressed;
-        let on_station = core.tracker.selected() && vehicle;
-        [edges[0], edges[1] && on_station, edges[2] && on_station]
+        let active = core.mode && vehicle;
+        [edges[0] && vehicle, edges[1] && active, edges[2] && active]
     });
     if edges[0] {
-        learn_station(now);
+        toggle_mode(now);
     }
     if edges[1] {
-        skip(Skip::Next);
+        skip_track(Skip::Next);
     }
     if edges[2] {
-        skip(Skip::Previous);
+        skip_track(Skip::Previous);
     }
     hide
 }
 
-/// The learning key was pressed: the station that played in the last seconds becomes the Spotify station.
-fn learn_station(now: Instant) {
+/// The mode goes on or off, with a short notice.
+fn toggle_mode(now: Instant) {
+    let on = with_core(|c| {
+        c.mode = !c.mode;
+        c.mode
+    });
     let french = larp_core::i18n::language() == "fr";
-    let learned = with_core(|c| c.tracker.learn(now));
-    let text = match learned {
-        Some(mask) => {
-            let list = tracker::mask_text(mask);
-            tracing::info!(groups = %list, "spotify radio: this station is now the Spotify station");
-            match crate::settings::write_runner_key("LARP_SPOTIFY_STATION", &list) {
-                Ok(()) => tracing::info!(groups = %list, "spotify radio: LARP_SPOTIFY_STATION written to launcher.ini"),
-                Err(e) => tracing::warn!(%e, "spotify radio: LARP_SPOTIFY_STATION not written (it holds for this run only)"),
-            }
-            if french { "Station Spotify enregistrée" } else { "Spotify station saved" }
-        }
-        None => {
-            tracing::info!("spotify radio: no station to learn (no radio group sounded steadily in the last 3 seconds)");
-            if french { "Aucune station à enregistrer : la radio doit jouer depuis une seconde" } else { "No station to save: the radio must have played for a second" }
-        }
+    tracing::info!(on, "radio music: the mode is {}", if on { "on: the game's radio is replaced by your music" } else { "off: the game's radio" });
+    let text = match (on, french) {
+        (true, true) => "Radio : ta musique",
+        (true, false) => "Radio: your music",
+        (false, true) => "Radio du jeu",
+        (false, false) => "Game radio",
     };
-    let tone = if learned.is_some() { larp_gpu::overlay::t2::menu::Tone::Ok } else { larp_gpu::overlay::t2::menu::Tone::Wait };
-    let number = larp_gpu::overlay::t2::notice::show(text, tone);
+    let number = larp_gpu::overlay::t2::notice::show(text, larp_gpu::overlay::t2::menu::Tone::Ok);
     with_core(|c| c.notice = Some((number, now + NOTICE)));
+}
+
+/// What the pads and the keyboard hold this poll, as the host gave it: the buttons down (OR of
+/// all pads), the triggers past half (bit 0 left, bit 1 right), the keys down (virtual keys) and
+/// the sticks (left x, y, right x, y, the largest of the pads). With the probe on, presses and
+/// releases go to the log with how long they lasted.
+pub(crate) fn observe(buttons: u32, triggers: u8, keys: &[u8], sticks: [f32; 4]) {
+    HELD.store(buttons, Ordering::Relaxed);
+    if !probing() {
+        return;
+    }
+    let now = Instant::now();
+    let mut guard = PROBE.lock().unwrap_or_else(PoisonError::into_inner);
+    let p = guard.get_or_insert_with(Probe::default);
+    let seat = p.seat;
+    let (old_buttons, old_triggers) = (p.buttons, p.triggers);
+    for (name, bit) in BUTTONS {
+        match (old_buttons & bit != 0, buttons & bit != 0) {
+            (false, true) => probe_down(p, now, "pad", (*name).to_owned(), seat),
+            (true, false) => probe_up(p, now, "pad", name),
+            _ => {}
+        }
+    }
+    for (name, bit) in [("LT", 1u8), ("RT", 2u8)] {
+        match (old_triggers & bit != 0, triggers & bit != 0) {
+            (false, true) => probe_down(p, now, "pad", name.to_owned(), seat),
+            (true, false) => probe_up(p, now, "pad", name),
+            _ => {}
+        }
+    }
+    let bits = stick_bits(p.sticks, sticks);
+    for (n, name) in STICK_NAMES.iter().enumerate() {
+        match (p.sticks >> n & 1 != 0, bits >> n & 1 != 0) {
+            (false, true) => probe_down(p, now, "pad", (*name).to_owned(), seat),
+            (true, false) => probe_up(p, now, "pad", name),
+            _ => {}
+        }
+    }
+    p.sticks = bits;
+    let old_keys = std::mem::take(&mut p.keys);
+    for &vk in &keys[..keys.len().min(16)] {
+        if !old_keys.contains(&vk) {
+            probe_down(p, now, "key", crate::modules::gameinput::mouse::vk_name(vk), seat);
+        }
+    }
+    for &vk in &old_keys {
+        if !keys.contains(&vk) {
+            probe_up(p, now, "key", &crate::modules::gameinput::mouse::vk_name(vk));
+        }
+    }
+    p.keys = keys[..keys.len().min(16)].to_vec();
+    p.buttons = buttons;
+    p.triggers = triggers;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -568,59 +692,6 @@ fn stick_bits(old: u8, sticks: [f32; 4]) -> u8 {
 
 const STICK_NAMES: [&str; 8] = ["LS left", "LS right", "LS up", "LS down", "RS left", "RS right", "RS up", "RS down"];
 
-/// What the pads and the keyboard hold this poll, as the host gave it: the buttons down (OR of
-/// all pads), the triggers past half (bit 0 left, bit 1 right), the keys down (virtual keys) and
-/// the sticks (left x, y, right x, y, the largest of the pads). Remembered for the tick; with the
-/// probe on, presses and releases go to the log with how long they lasted.
-pub(crate) fn observe(buttons: u32, triggers: u8, keys: &[u8], sticks: [f32; 4]) {
-    with_core(|c| c.held = buttons);
-    if !probing() {
-        return;
-    }
-    let now = Instant::now();
-    let mut guard = PROBE.lock().unwrap_or_else(PoisonError::into_inner);
-    let p = guard.get_or_insert_with(Probe::default);
-    let seat = p.seat;
-    let (old_buttons, old_triggers) = (p.buttons, p.triggers);
-    for (name, bit) in BUTTONS {
-        match (old_buttons & bit != 0, buttons & bit != 0) {
-            (false, true) => probe_down(p, now, "pad", (*name).to_owned(), seat),
-            (true, false) => probe_up(p, now, "pad", name),
-            _ => {}
-        }
-    }
-    for (name, bit) in [("LT", 1u8), ("RT", 2u8)] {
-        match (old_triggers & bit != 0, triggers & bit != 0) {
-            (false, true) => probe_down(p, now, "pad", name.to_owned(), seat),
-            (true, false) => probe_up(p, now, "pad", name),
-            _ => {}
-        }
-    }
-    let bits = stick_bits(p.sticks, sticks);
-    for (n, name) in STICK_NAMES.iter().enumerate() {
-        match (p.sticks >> n & 1 != 0, bits >> n & 1 != 0) {
-            (false, true) => probe_down(p, now, "pad", (*name).to_owned(), seat),
-            (true, false) => probe_up(p, now, "pad", name),
-            _ => {}
-        }
-    }
-    p.sticks = bits;
-    let old_keys = std::mem::take(&mut p.keys);
-    for &vk in &keys[..keys.len().min(16)] {
-        if !old_keys.contains(&vk) {
-            probe_down(p, now, "key", crate::modules::gameinput::mouse::vk_name(vk), seat);
-        }
-    }
-    for &vk in &old_keys {
-        if !keys.contains(&vk) {
-            probe_up(p, now, "key", &crate::modules::gameinput::mouse::vk_name(vk));
-        }
-    }
-    p.keys = keys[..keys.len().min(16)].to_vec();
-    p.buttons = buttons;
-    p.triggers = triggers;
-}
-
 /// The `mixer` line: the groups that carried sound, with the loudest sample and the frames they
 /// were heard in. `None` when no group did.
 fn mixer_line(groups: &[(f32, u32)], count: usize) -> Option<String> {
@@ -649,10 +720,9 @@ pub(crate) fn probe_started(index: usize, peak: f32, words: &[u32]) {
     tracing::info!("radio probe: group g{index} starts at {:.0} dB; words {}", 20.0 * peak.max(1e-6).log10(), hex.join(" "));
 }
 
-fn probe_tick(core: &mut Core, now: Instant, window: &Window, decision: &Decision, ctx: &Context) {
-    let chain = core.tracker.chain();
+fn probe_tick(core: &mut Core, now: Instant, window: &Window, want: bool, group: usize) {
     let w = &mut core.watch;
-    // The station-like groups that start and stop sounding.
+    // The radio-like groups that start and stop sounding.
     let mut sounding = 0u64;
     for i in 13..=61usize {
         let sounds = window.peak[i] > SOUND && window.frames[i] >= 2;
@@ -662,8 +732,7 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, decision: &Decisio
         let was = w.sounding >> i & 1 != 0;
         if sounds && !was {
             w.since[i] = Some(now);
-            let age = ctx.input_age.map_or_else(|| "no station input yet".to_owned(), |a| format!("last station input {} ms ago", a.as_millis()));
-            tracing::info!("radio probe: group g{i} starts ({:.0} dB), {age}{}", 20.0 * window.peak[i].log10(), if ctx.list_hold { ", list held" } else { "" });
+            tracing::info!("radio probe: group g{i} starts ({:.0} dB)", 20.0 * window.peak[i].log10());
         } else if !sounds && was {
             let lasted = w.since[i].take().map_or(0, |t| now.saturating_duration_since(t).as_millis());
             tracing::info!("radio probe: group g{i} stops after {lasted} ms");
@@ -678,17 +747,22 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, decision: &Decisio
     let since = *w.second_since.get_or_insert(now);
     if now.saturating_duration_since(since) >= Duration::from_secs(1) {
         let line = mixer_line(&w.second, COUNT.load(Ordering::Relaxed));
+        let level = w.second[group].0;
         w.second = vec![(0.0, 0); GROUPS];
         w.second_since = Some(now);
         let text = line.unwrap_or_else(|| "all silent".to_owned());
         // A silence is told once, not every second.
         if !(text == "all silent" && w.last_line == text) {
             tracing::info!("radio probe: mixer ({} groups) {text}", COUNT.load(Ordering::Relaxed));
-            if decision.spotify && chain != 0 {
-                tracing::info!("radio probe: station {} follows, peak {:.0} dB", tracker::mask_text(chain), 20.0 * decision.peak.max(1e-6).log10());
-            }
+            tracing::info!(
+                "radio probe: radio group g{group} {:.0} dB, radio {}, mode {}, music {}",
+                20.0 * level.max(1e-6).log10(),
+                if core.presence.on() { "on" } else { "off" },
+                if core.mode { "on" } else { "off" },
+                if want { "plays" } else { "does not" }
+            );
         }
-        w.last_line = text;
+        core.watch.last_line = text;
     }
 }
 
@@ -696,7 +770,7 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, decision: &Decisio
 // The poll and the install.
 
 /// Once per input poll (any thread that polls, never the title's): the probe's seat line, the
-/// tracker and what it decides. Paced to [`TICK`]; reads the mixer's counters and the pads' state.
+/// radio's presence and what the music should do. Paced to [`TICK`]; reads the mixer's counters.
 pub(crate) fn tick() {
     let Some(c) = CONFIG.get() else { return };
     if !c.enabled && !c.probe {
@@ -730,80 +804,70 @@ pub(crate) fn tick() {
     }
     let vehicle = in_vehicle();
     let window = take_window();
-    let (decision, ctx, orders) = with_core(|core| {
+    let (want, order, flip) = with_core(|core| {
         if let Some((number, _)) = core.notice.filter(|(_, until)| now >= *until) {
             larp_gpu::overlay::t2::notice::hide(number);
             core.notice = None;
         }
         core.vehicle.step(now, vehicle);
-        let watched = LEFT | RIGHT | LB | RB;
-        let list_hold = core.inputs.step(now, core.held, watched, LEFT);
-        core.list_hold = list_hold;
-        let ctx = Context { vehicle: core.vehicle.state(), list_hold, input_age: core.inputs.age(now) };
-        let decision = core.tracker.step(now, &window, ctx);
-        MUTE.store(decision.mute, Ordering::Relaxed);
+        let in_car = core.vehicle.state();
+        let flip = if in_car {
+            core.presence.step(now, window.peak[c.group], window.frames[c.group])
+        } else {
+            core.presence.reset();
+            None
+        };
+        // The game's radio is faded out in its group while the mode is on, in or out of a vehicle.
+        MUTE.store(if core.mode { 1u64 << c.group } else { 0 }, Ordering::Relaxed);
+        let want = core.mode && in_car && core.presence.on();
         if c.probe {
-            probe_tick(core, now, &window, &decision, &ctx);
+            probe_tick(core, now, &window, want, c.group);
         }
-        let mut orders = Vec::new();
-        if decision.spotify != core.playing {
-            core.playing = decision.spotify;
-            orders.push(decision.spotify);
-        }
-        if c.duck && core.playing {
-            spotify::set_duck(core.duck.step(decision.peak));
+        let order = (want != core.playing).then_some(want);
+        core.playing = want;
+        if c.duck && want {
+            spotify::set_duck(core.duck.step(window.peak[c.group]));
         } else {
             core.duck.reset();
             spotify::set_duck(1.0);
         }
-        (decision, ctx, orders)
+        (want, order, flip)
     });
-    if c.enabled {
-        if let Some(event) = decision.event {
-            log_event(event, &ctx);
-        }
-        for play in orders {
-            if play {
-                spotify::send(Command::Play { source: c.source.clone(), shuffle: c.shuffle });
-            } else {
-                spotify::send(Command::Pause);
-            }
+    if let Some(on) = flip {
+        tracing::info!("radio music: the game's radio is {} (mixer group {})", if on { "on" } else { "off" }, c.group);
+    }
+    if c.enabled && let Some(play) = order {
+        tracing::info!(play, want, "radio music: {}", if play { "plays" } else { "fades out and pauses" });
+        if play {
+            spotify::send(Command::Play { source: c.source.clone(), shuffle: c.shuffle });
+        } else {
+            spotify::send(Command::Pause);
         }
     }
 }
 
-fn log_event(event: Event, ctx: &Context) {
-    match event {
-        Event::Entered => tracing::info!("spotify radio: on the Spotify station, playing"),
-        Event::Adopted(mask) => tracing::info!(groups = %tracker::mask_text(mask), "spotify radio: the station handed over to a new mixer group, followed"),
-        Event::Suspended => tracing::info!(list = ctx.list_hold, "spotify radio: the station is silent (the list is open), Spotify fades out"),
-        Event::Resumed => tracing::info!("spotify radio: the station is back, Spotify fades in"),
-        Event::Left(Left::Vehicle) => tracing::info!("spotify radio: out of the vehicle or paused, Spotify fades out"),
-        Event::Left(Left::Foreign) => tracing::info!("spotify radio: another station, Spotify fades out"),
-        Event::Left(Left::Gone) => tracing::info!("spotify radio: the radio is silent, Spotify fades out"),
-    }
-}
-
-/// Reads the settings and starts what they ask for (nothing without `LARP_SPOTIFY=1` or
-/// `LARP_RADIO_PROBE=1`). Before the title runs.
+/// Reads the settings and starts what they ask for (nothing without `LARP_RADIO_MUSIC=1`,
+/// `LARP_SPOTIFY=1` or `LARP_RADIO_PROBE=1`). Before the title runs.
 pub fn install() {
     let c = config();
     if !c.enabled && !c.probe {
         return;
     }
     if c.enabled {
-        spotify::start(c.volume);
+        spotify::start(Settings { volume: c.volume, kind: c.kind, music_dir: c.music_dir.clone(), shuffle: c.shuffle });
         tracing::info!(
-            source = %c.source.uri(),
+            source = ?c.kind,
+            playlist = %c.source.uri(),
+            music_dir = %c.music_dir.display(),
             shuffle = c.shuffle,
-            stations = %tracker::mask_text(c.stations),
             volume = c.volume,
+            group = c.group,
             duck = c.duck,
-            learn_key = ?c.learn_key.map(crate::modules::gameinput::mouse::vk_name),
+            start_on = c.start_on,
+            mode_key = ?c.mode_key.map(crate::modules::gameinput::mouse::vk_name),
             next_key = ?c.next_key.map(crate::modules::gameinput::mouse::vk_name),
             prev_key = ?c.prev_key.map(crate::modules::gameinput::mouse::vk_name),
-            "spotify radio: on. Listen to the station you want, then press the learning key (F3 by default) to save it as the Spotify station; next / previous track: F2 / F1, or two short presses of d-pad left{}",
-            if c.stations == 0 { " (no station chosen yet)" } else { "" }
+            "radio music: on. In a vehicle, F3 (or two short presses of d-pad left) turns the game's radio into your music and back; LB / RB or F1 / F2 skip a track"
         );
     }
     if c.probe {
@@ -811,8 +875,7 @@ pub fn install() {
     }
 }
 
-/// The game ends (every exit path): Spotify is paused if the station played and its volume is
-/// put back as it was.
+/// The game ends (every exit path): the music is paused and Spotify's volume is put back as it was.
 pub fn shutdown() {
     if spotify_on() {
         spotify::stop();
@@ -843,52 +906,74 @@ mod tests {
     fn nothing_set_means_everything_off() {
         let c = Config::read(env(&[]));
         assert!(!c.enabled && !c.probe && !c.shuffle && !c.duck);
-        assert_eq!(c.source, Source::Liked);
-        assert_eq!(c.stations, 0);
-        assert_eq!(c.volume, 0.8);
-        assert_eq!((c.learn_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "F3, F2, F1");
+        assert!(c.start_on, "the mode is on when the game starts, once the radio mode is asked for");
+        assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
+        assert_eq!((c.group, c.volume), (1, 0.8));
+        assert!(c.music_dir.ends_with("musique"));
+        assert_eq!((c.mode_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "F3, F2, F1");
     }
 
     #[test]
     fn the_launchers_keys_are_read() {
         let c = Config::read(env(&[
-            ("LARP_SPOTIFY", "1"),
+            ("LARP_RADIO_MUSIC", "1"),
+            ("LARP_RADIO_SOURCE", "Dossier"),
+            ("LARP_MUSIC_DIR", "D:\\Musique perso"),
             ("LARP_SPOTIFY_SOURCE", "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"),
-            ("LARP_SPOTIFY_SHUFFLE", "1"),
-            ("LARP_SPOTIFY_STATION", " 16, 17,18 "),
-            ("LARP_SPOTIFY_LEARN_KEY", "f4"),
-            ("LARP_SPOTIFY_NEXT_KEY", "none"),
-            ("LARP_SPOTIFY_VOLUME", "65"),
-            ("LARP_SPOTIFY_DUCK", "1"),
+            ("LARP_RADIO_SHUFFLE", "1"),
+            ("LARP_RADIO_VOLUME", "65"),
+            ("LARP_RADIO_DUCK", "1"),
+            ("LARP_RADIO_GROUP", "7"),
+            ("LARP_RADIO_START", "0"),
             ("LARP_RADIO_PROBE", "1"),
+            ("LARP_RADIO_MODE_KEY", "f4"),
+            ("LARP_RADIO_NEXT_KEY", "none"),
         ]));
-        assert!(c.enabled && c.shuffle && c.probe && c.duck);
+        assert!(c.enabled && c.shuffle && c.probe && c.duck && !c.start_on);
+        assert_eq!(c.kind, SourceKind::Folder);
+        assert_eq!(c.music_dir, PathBuf::from("D:\\Musique perso"));
         assert_eq!(c.source, Source::Context("playlist:37i9dQZF1DXcBWIGoYBM5M".into()));
-        assert_eq!(tracker::mask_text(c.stations), "16,17,18");
-        assert_eq!(c.volume, 0.65);
-        assert_eq!((c.learn_key, c.next_key, c.prev_key), (Some(0x73), None, Some(0x70)));
+        assert_eq!((c.volume, c.group), (0.65, 7));
+        assert_eq!((c.mode_key, c.next_key, c.prev_key), (Some(0x73), None, Some(0x70)));
+    }
+
+    #[test]
+    fn the_older_spotify_names_still_work_and_the_new_ones_win() {
+        let c = Config::read(env(&[("LARP_SPOTIFY", "1"), ("LARP_SPOTIFY_VOLUME", "50"), ("LARP_SPOTIFY_SHUFFLE", "1"), ("LARP_SPOTIFY_DUCK", "1")]));
+        assert!(c.enabled && c.shuffle && c.duck);
+        assert_eq!(c.volume, 0.5);
+        let c = Config::read(env(&[("LARP_SPOTIFY_VOLUME", "50"), ("LARP_RADIO_VOLUME", "20")]));
+        assert_eq!(c.volume, 0.2);
+        assert!(!c.enabled);
     }
 
     #[test]
     fn bad_values_fall_back_to_the_defaults() {
         let c = Config::read(env(&[
-            ("LARP_SPOTIFY", "0"),
+            ("LARP_RADIO_MUSIC", "0"),
             ("LARP_SPOTIFY_SOURCE", "javascript:alert(1)"),
-            ("LARP_SPOTIFY_STATION", "x"),
-            ("LARP_SPOTIFY_VOLUME", "loud"),
-            ("LARP_SPOTIFY_LEARN_KEY", "F10"),
-            ("LARP_SPOTIFY_NEXT_KEY", ""),
-            ("LARP_SPOTIFY_PREV_KEY", "banana"),
+            ("LARP_RADIO_SOURCE", "youtube"),
+            ("LARP_RADIO_GROUP", "64"),
+            ("LARP_RADIO_VOLUME", "loud"),
+            ("LARP_RADIO_MODE_KEY", "F10"),
+            ("LARP_RADIO_NEXT_KEY", ""),
+            ("LARP_RADIO_PREV_KEY", "banana"),
         ]));
         assert!(!c.enabled);
-        assert_eq!(c.source, Source::Liked);
-        assert_eq!(c.stations, 0);
-        assert_eq!(c.volume, 0.8);
-        assert_eq!((c.learn_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "the runner's F10 and a non-key fall back");
-        // Past the ends, the volume stops at them; a group that is not a station's is refused.
-        let c = Config::read(env(&[("LARP_SPOTIFY_VOLUME", "250"), ("LARP_SPOTIFY_STATION", "63")]));
-        assert_eq!((c.volume, c.stations), (1.0, 0));
-        assert_eq!(Config::read(env(&[("LARP_SPOTIFY_VOLUME", "-5")])).volume, 0.0);
+        assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
+        assert_eq!((c.group, c.volume), (1, 0.8));
+        assert_eq!((c.mode_key, c.next_key, c.prev_key), (Some(0x72), Some(0x71), Some(0x70)), "the runner's F10 and a non-key fall back");
+        // Past the ends, the volume stops at them.
+        assert_eq!(Config::read(env(&[("LARP_RADIO_VOLUME", "250")])).volume, 1.0);
+        assert_eq!(Config::read(env(&[("LARP_RADIO_VOLUME", "-5")])).volume, 0.0);
+    }
+
+    #[test]
+    fn the_sources_have_their_names() {
+        for (text, kind) in [("", SourceKind::Auto), ("AUTO", SourceKind::Auto), ("spotify", SourceKind::Spotify), ("dossier", SourceKind::Folder), ("folder", SourceKind::Folder)] {
+            assert_eq!(SourceKind::parse(text), Some(kind), "{text}");
+        }
+        assert_eq!(SourceKind::parse("soundcloud"), None);
     }
 
     #[test]
@@ -898,6 +983,7 @@ mod tests {
         assert_eq!(button_bit("nope"), None);
         assert_eq!(button_bit("dpad_left"), Some(LEFT));
         assert_eq!(RB, button_bit("R1").unwrap());
+        assert_eq!((UP, DOWN), (button_bit("UP").unwrap(), button_bit("DOWN").unwrap()));
     }
 
     fn at(t0: Instant, ms: u64) -> Instant {
@@ -905,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn two_short_presses_in_a_row_skip_once_and_a_hold_or_a_slow_pair_does_not() {
+    fn two_short_presses_in_a_row_fire_once_and_a_hold_or_a_slow_pair_does_not() {
         let t0 = Instant::now();
         let mut d = DoubleTap::default();
         let fired = |d: &mut DoubleTap, ms: u64, down: bool| d.step(at(t0, ms), down, true);
@@ -929,12 +1015,37 @@ mod tests {
         assert!(!fired(&mut d, 900, false));
         assert!(!fired(&mut d, 1000, true));
         assert!(!fired(&mut d, 1100, false));
-        // Out of context it forgets.
+        // Out of a vehicle it forgets.
         let mut d = DoubleTap::default();
         assert!(!d.step(at(t0, 0), true, true));
         assert!(!d.step(at(t0, 100), false, true));
         assert!(!d.step(at(t0, 150), true, false));
         assert!(!d.step(at(t0, 250), false, true), "the first press was forgotten");
+    }
+
+    #[test]
+    fn a_short_press_of_a_bumper_skips_when_it_is_let_go_and_a_chord_or_a_hold_does_not() {
+        let t0 = Instant::now();
+        let mut t = Tap::default();
+        // The log's taps: 170 ms.
+        assert!(!t.step(at(t0, 0), true, false, true));
+        assert!(t.step(at(t0, 170), false, false, true));
+        assert!(!t.step(at(t0, 200), false, false, true));
+        // The other bumper (the menu's and the save's chords) during it: nothing, even later.
+        assert!(!t.step(at(t0, 300), true, false, true));
+        assert!(!t.step(at(t0, 330), true, true, true));
+        assert!(!t.step(at(t0, 400), false, false, true));
+        // The other button was down before: a chord too.
+        assert!(!t.step(at(t0, 500), true, true, true));
+        assert!(!t.step(at(t0, 600), false, false, true));
+        // Held long (aiming): nothing.
+        assert!(!t.step(at(t0, 700), true, false, true));
+        assert!(!t.step(at(t0, 1400), false, false, true));
+        // Mode off or out of a vehicle: nothing, and what was pending is forgotten.
+        assert!(!t.step(at(t0, 1500), true, false, true));
+        assert!(!t.step(at(t0, 1550), false, false, false));
+        assert!(!t.step(at(t0, 1600), true, false, false));
+        assert!(!t.step(at(t0, 1650), false, false, true));
     }
 
     #[test]
@@ -980,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stations_music_fades_out_and_back_a_third_of_a_second_either_way() {
+    fn the_games_radio_fades_out_and_back_a_third_of_a_second_either_way() {
         // Group 40 is ours alone in this test (the statics are shared).
         let g = 40usize;
         MUTE.store(0, Ordering::Relaxed);

@@ -29,13 +29,6 @@ mod runner;
 mod share;
 mod strip;
 
-/// Writes a runner key to the launcher's `launcher.ini` for the next launch (the same way the menu's
-/// rows do); an error text when the launcher gave no file or it could not be written.
-pub(crate) fn write_runner_key(key: &str, value: &str) -> Result<(), String> {
-    let path = runner::ini_path().ok_or_else(|| "LARP_LAUNCHER_INI is not set".to_owned())?;
-    runner::write_value(&path, key, value).map_err(|e| e.to_string())
-}
-
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};

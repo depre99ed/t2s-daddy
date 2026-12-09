@@ -1,25 +1,27 @@
-//! The desktop Spotify app as a remote: no web API, no account, no overlay. Windows' own media
-//! controls (SMTC, `GlobalSystemMediaTransportControlsSessionManager`) find the app's session by
-//! its app id and send it play, pause, next, previous and shuffle; the media keys are the
-//! fallback when no session is found.
+//! The thread that plays the radio's music: the desktop Spotify app as a remote (no web API, no
+//! account, no overlay: Windows' own media controls, SMTC, find the app's session by its app id
+//! and send it play, pause, next, previous and shuffle; the media keys are the fallback when no
+//! session is found), or the player's own music folder (`folder.rs`). Which one: `LARP_RADIO_SOURCE`
+//! (`auto`: Spotify when it runs, else the folder).
 //!
 //! Everything blocking (WinRT calls, waiting for the app to start) runs on one thread of ours,
 //! fed by a channel: [`send`] never waits and is safe to call from any thread of the title's.
-//! The same thread turns the app's volume in Windows' mixer (`volume.rs`): it fades in when the
-//! station starts, fades out and only then pauses when it ends, follows a duck, and puts the
-//! volume back when the game ends ([`stop`]).
+//! The same thread turns the volume (Spotify's in Windows' mixer, `volume.rs`; the folder
+//! player's own gain): it fades in when the music starts, fades out and only then pauses when it
+//! ends, follows a duck, and puts Spotify's volume back when the game ends ([`stop`]).
 //!
-//! What is checked and what is not (see `docs/environment-variables.md`, `LARP_SPOTIFY`):
-//! - the URI conversion and the commands' plan are unit-tested;
-//! - the SMTC calls are the documented API, but nothing here has been run against a real Spotify
-//!   yet: that Spotify's session answers shuffle requests, and that the `:play` form of a URI
-//!   starts the playback of a playlist (forum reports say it does for albums and tracks and not
-//!   always for playlists), are NOT verified. After opening the URI the thread therefore checks
-//!   the session's playback state and sends play when it is not playing.
+//! What is checked and what is not (see `docs/environment-variables.md`):
+//! - the URI conversion, the commands' plan and the fades are unit-tested;
+//! - the SMTC calls are the documented API; that Spotify's session answers shuffle requests, and
+//!   that the `:play` form of a URI starts the playback of a playlist (forum reports say it does
+//!   for albums and tracks and not always for playlists), are NOT verified. After opening the
+//!   URI the thread therefore checks the session's playback state and sends play when it is not
+//!   playing.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::fader::{Fader, Smoother, volume};
@@ -109,7 +111,39 @@ pub(crate) fn parse_source_or_id(raw: &str) -> Option<Source> {
     })
 }
 
-/// What the radio asks of the app.
+/// Where the music comes from (`LARP_RADIO_SOURCE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourceKind {
+    /// Spotify when it runs, else the folder (Spotify, started by the radio, when there is no music in it).
+    Auto,
+    Spotify,
+    Folder,
+}
+
+impl SourceKind {
+    /// `auto`, `spotify`, `dossier` (also `folder`, `music`, `local`); `None` for anything else.
+    pub(crate) fn parse(raw: &str) -> Option<SourceKind> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Some(SourceKind::Auto),
+            "spotify" => Some(SourceKind::Spotify),
+            "dossier" | "folder" | "music" | "musique" | "local" => Some(SourceKind::Folder),
+            _ => None,
+        }
+    }
+}
+
+/// What the thread is started with.
+#[derive(Clone, Debug)]
+pub(crate) struct Settings {
+    /// The music's volume, 0 to 1.
+    pub volume: f32,
+    pub kind: SourceKind,
+    pub music_dir: PathBuf,
+    /// Shuffle for the folder (Spotify's comes with the play command).
+    pub shuffle: bool,
+}
+
+/// What the radio asks of the player.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
     /// The radio's station was entered: resume, or (the first time) open `source` and play it.
@@ -137,9 +171,8 @@ fn duck() -> f32 {
     f32::from_bits(DUCK.load(Ordering::Relaxed))
 }
 
-/// Starts the controller's thread (once), with the volume the station plays at (0 to 1). Without
-/// it [`send`] does nothing.
-pub(crate) fn start(volume: f32) {
+/// Starts the controller's thread (once). Without it [`send`] does nothing.
+pub(crate) fn start(settings: Settings) {
     SENDER.get_or_init(|| {
         let (tx, rx) = channel();
         let (done_tx, done_rx) = channel();
@@ -147,7 +180,7 @@ pub(crate) fn start(volume: f32) {
         let spawned = std::thread::Builder::new().name("spotify radio".to_owned()).spawn(move || {
             larp_tracy::thread_name("spotify radio");
             crate::modules::placement::background_thread();
-            run(rx, volume);
+            run(rx, settings);
             let _ = done_tx.send(());
         });
         if let Err(e) = spawned {
@@ -284,11 +317,13 @@ impl Control {
     }
 }
 
-fn run(rx: Receiver<Command>, base: f32) {
+fn run(rx: Receiver<Command>, settings: Settings) {
     let mut memory = Session::default();
-    let mut control = Control::new(base);
+    let mut control = Control::new(settings.volume);
     #[cfg(windows)]
-    let mut app = os::App::new();
+    let mut be = backends::Backends::new(settings);
+    #[cfg(not(windows))]
+    let _ = settings;
     let mut last = Instant::now();
     loop {
         let wait = if control.active() { Duration::from_millis(40) } else { Duration::from_millis(1000) };
@@ -307,25 +342,29 @@ fn run(rx: Receiver<Command>, base: f32) {
                 }
                 Command::Play { .. } => {
                     #[cfg(windows)]
+                    if !control.active() {
+                        be.choose();
+                    }
+                    #[cfg(windows)]
                     if let Some(Act::Volume(v)) = control.want(true) {
-                        app.set_volume(v);
+                        be.set_volume(v);
                     }
                     #[cfg(not(windows))]
                     control.want(true);
                     Some(plan(&mut memory, command))
                 }
-                // The station is silent (the list is open): the skip is for when it is back. The app
-                // may start to play on a skip: at 0 volume, and paused again.
+                // The music is not playing (the list is open, the radio is off): the skip is for
+                // when it is back. Spotify may start to play on a skip: at 0 volume, and paused again.
                 Command::Next | Command::Previous if !control.active() => {
                     #[cfg(windows)]
-                    app.skip_quietly(matches!(command, Command::Next));
+                    be.skip_quietly(matches!(command, Command::Next));
                     None
                 }
                 _ => Some(plan(&mut memory, command)),
             };
             #[cfg(windows)]
             if let Some(step) = step {
-                app.apply(&step);
+                be.apply(&step);
             }
             #[cfg(not(windows))]
             let _ = step;
@@ -336,16 +375,134 @@ fn run(rx: Receiver<Command>, base: f32) {
         for act in control.tick(dt, duck()) {
             match act {
                 #[cfg(windows)]
-                Act::Volume(v) => app.set_volume(v),
+                Act::Volume(v) => be.set_volume(v),
                 #[cfg(windows)]
-                Act::PauseApp => app.pause_and_restore(),
+                Act::PauseApp => be.pause_and_restore(),
                 #[cfg(not(windows))]
                 _ => {}
             }
         }
     }
     #[cfg(windows)]
-    app.stop(control.active());
+    be.stop(control.active());
+}
+
+/// The two ways of playing, behind one set of calls.
+#[cfg(windows)]
+mod backends {
+    use super::{Settings, SourceKind, Step, os};
+    use crate::radio::folder;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Active {
+        Spotify,
+        Folder,
+    }
+
+    pub(super) struct Backends {
+        app: os::App,
+        folder: Option<folder::Player>,
+        settings: Settings,
+        active: Active,
+        folder_tried: bool,
+    }
+
+    impl Backends {
+        pub(super) fn new(settings: Settings) -> Self {
+            Backends { app: os::App::new(), folder: None, settings, active: Active::Spotify, folder_tried: false }
+        }
+
+        /// The folder's player, started on first use; `None` when the folder has no music.
+        fn folder(&mut self) -> Option<&folder::Player> {
+            if self.folder.is_none() && !self.folder_tried {
+                self.folder_tried = true;
+                let files = folder::scan(&self.settings.music_dir);
+                if files.is_empty() {
+                    tracing::warn!(dir = %self.settings.music_dir.display(), "music radio: no music files in the folder (mp3, flac, ogg, wav, m4a)");
+                } else {
+                    tracing::info!(dir = %self.settings.music_dir.display(), files = files.len(), "music radio: folder read");
+                    self.folder = Some(folder::Player::start(files, self.settings.shuffle));
+                }
+            }
+            self.folder.as_ref()
+        }
+
+        /// Picks where the music comes from, as the music starts.
+        pub(super) fn choose(&mut self) {
+            self.active = match self.settings.kind {
+                SourceKind::Spotify => Active::Spotify,
+                SourceKind::Folder => Active::Folder,
+                SourceKind::Auto => {
+                    if self.app.available() {
+                        Active::Spotify
+                    } else if self.folder().is_some() {
+                        Active::Folder
+                    } else {
+                        Active::Spotify
+                    }
+                }
+            };
+            tracing::info!(source = if self.active == Active::Spotify { "spotify" } else { "folder" }, "radio music: playing from");
+        }
+
+        pub(super) fn set_volume(&mut self, volume: f32) {
+            match self.active {
+                Active::Spotify => self.app.set_volume(volume),
+                Active::Folder => {
+                    if let Some(p) = self.folder() {
+                        p.set_gain(volume);
+                    }
+                }
+            }
+        }
+
+        pub(super) fn apply(&mut self, step: &Step) {
+            match self.active {
+                Active::Spotify => self.app.apply(step),
+                Active::Folder => {
+                    if let Some(p) = self.folder() {
+                        match step {
+                            Step::Open { .. } | Step::Resume => p.play(),
+                            Step::Pause => p.pause(),
+                            Step::Next => p.next(),
+                            Step::Previous => p.previous(),
+                        }
+                    }
+                }
+            }
+        }
+
+        /// The fade is over: pause (and give Spotify's volume back).
+        pub(super) fn pause_and_restore(&mut self) {
+            match self.active {
+                Active::Spotify => self.app.pause_and_restore(),
+                Active::Folder => {
+                    if let Some(p) = self.folder() {
+                        p.pause();
+                    }
+                }
+            }
+        }
+
+        pub(super) fn skip_quietly(&mut self, next: bool) {
+            match self.active {
+                Active::Spotify => self.app.skip_quietly(next),
+                Active::Folder => {
+                    if let Some(p) = self.folder() {
+                        if next { p.next() } else { p.previous() }
+                    }
+                }
+            }
+        }
+
+        /// The game ends.
+        pub(super) fn stop(&mut self, playing: bool) {
+            self.app.stop(playing && self.active == Active::Spotify);
+            if let Some(p) = &self.folder {
+                p.stop();
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -370,6 +527,33 @@ mod os {
     /// How long after the session shows the app gets to start the playback by itself.
     const PLAY_WAIT: Duration = Duration::from_millis(2500);
 
+    /// Whether a process is called `Spotify.exe`.
+    fn spotify_process_running() -> bool {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+        // SAFETY: a snapshot of the processes, read entry by entry and closed.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot.is_null() || snapshot as isize == -1 {
+                return false;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+            let mut found = false;
+            let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+            while more {
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case("spotify.exe") {
+                    found = true;
+                    break;
+                }
+                more = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+            found
+        }
+    }
+
     pub(super) struct App {
         mixer: crate::radio::volume::Mixer,
         manager: Option<Manager>,
@@ -383,6 +567,11 @@ mod os {
             // SAFETY: a thread of ours, once.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             Self { mixer: crate::radio::volume::Mixer::new(), manager: None, we_paused_with_keys: false, playing_by_keys: false }
+        }
+
+        /// Whether the desktop app runs: it shows a media session, or a process of its name.
+        pub(super) fn available(&mut self) -> bool {
+            self.session().is_some() || spotify_process_running()
         }
 
         /// The app's volume in Windows' mixer (nothing before it has an audio session).
