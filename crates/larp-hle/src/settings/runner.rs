@@ -335,7 +335,7 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
             "Volume de base de la musique, de 0 à 100 (Spotify : dans le mélangeur de Windows, jamais le volume général, remis comme avant en quittant le jeu). S'ajoute au suivi du volume de la radio du jeu. Sans effet sans le mode radio.",
             "Base volume of the music, from 0 to 100 (Spotify: in Windows' mixer, never the general volume, put back as it was when the game ends). Applied on top of the follow of the game's radio. No effect without the radio mode.",
         ),
-        values: &[("", "Par défaut (40)", "Default (40)"), ("100", "100", "100"), ("80", "80", "80"), ("60", "60", "60"), ("50", "50", "50"), ("30", "30", "30"), ("20", "20", "20"), ("10", "10", "10")],
+        values: &[("", "Par défaut (70)", "Default (70)"), ("100", "100", "100"), ("90", "90", "90"), ("80", "80", "80"), ("60", "60", "60"), ("50", "50", "50"), ("40", "40", "40"), ("30", "30", "30"), ("20", "20", "20")],
     },
     RunnerOption {
         key: "LARP_RADIO_START",
