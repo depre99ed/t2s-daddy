@@ -314,6 +314,13 @@ fn run(rx: Receiver<Command>, base: f32) {
                     control.want(true);
                     Some(plan(&mut memory, command))
                 }
+                // The station is silent (the list is open): the skip is for when it is back. The app
+                // may start to play on a skip: at 0 volume, and paused again.
+                Command::Next | Command::Previous if !control.active() => {
+                    #[cfg(windows)]
+                    app.skip_quietly(matches!(command, Command::Next));
+                    None
+                }
                 _ => Some(plan(&mut memory, command)),
             };
             #[cfg(windows)]
@@ -386,6 +393,18 @@ mod os {
         /// The fade is over: pause the app, then give its volume back (it is silent now).
         pub(super) fn pause_and_restore(&mut self) {
             self.pause();
+            self.mixer.restore();
+        }
+
+        /// A track skip while the app is paused: its volume held at 0 while it skips, paused again
+        /// if the skip made it play, the volume put back.
+        pub(super) fn skip_quietly(&mut self, next: bool) {
+            self.mixer.set(0.0);
+            self.skip(next);
+            std::thread::sleep(Duration::from_millis(200));
+            if self.session().is_some_and(|s| Self::status(&s) == Some(Status::Playing)) {
+                self.pause();
+            }
             self.mixer.restore();
         }
 
