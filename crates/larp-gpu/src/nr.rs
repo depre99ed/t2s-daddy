@@ -151,6 +151,13 @@ fn settings() -> Option<&'static Settings> {
     .as_ref()
 }
 
+/// `LARP_DLSS_NR_SPLIT=1`: the right half of the picture is put back as it
+/// was before neural rendering, to compare both on the same frame.
+fn split() -> bool {
+    static S: OnceLock<bool> = OnceLock::new();
+    *S.get_or_init(|| std::env::var("LARP_DLSS_NR_SPLIT").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// The folder `LARP_DLSS_NR_PATH` names, for NGX's model folders: none
 /// when neural rendering is off, so NGX starts as without it.
 pub(crate) fn extra_folder() -> Option<&'static str> {
@@ -412,6 +419,18 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, ngx: &Ngx,
         unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) }
     };
     crate::barriers::record_textures(l, &[read_back]);
+    if split() {
+        let half = size[0] / 2;
+        let right = D3D12_BOX { left: half, top: 0, front: 0, right: size[0], bottom: size[1], back: 1 };
+        let [o_there, o_back] = crate::barriers::around(output, FIRST, LAYOUT_UNORDERED_ACCESS, ACCESS_COPY_DEST);
+        let [c_there, c_back] = crate::barriers::around(&copy, FIRST, LAYOUT_COMMON, ACCESS_COPY_SOURCE);
+        // SAFETY: an open list; the output, live, and our copy, which the list keeps.
+        unsafe {
+            crate::barriers::record_textures(l, &[o_there, c_there]);
+            l.CopyTextureRegion(&location(output), half, 0, 0, &location(&copy), Some(&right));
+            crate::barriers::record_textures(l, &[o_back, c_back]);
+        }
+    }
     list.keep(&copy);
     list.hold(Box::new(feature));
     state.after_foreign(list);
