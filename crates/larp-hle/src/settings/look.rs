@@ -171,7 +171,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             (
                 "t2.section.music_source",
-                &["@LARP_RADIO_MUSIC", "@LARP_RADIO_SOURCE", "@LARP_RADIO_VOLUME", "@LARP_RADIO_SHUFFLE", "@LARP_RADIO_TITLE"],
+                &["@LARP_RADIO_MUSIC", "@LARP_RADIO_SOURCE", "@LARP_RADIO_VOLUME", "@LARP_RADIO_SHUFFLE", "@LARP_RADIO_TITLE", "@LARP_RADIO_MUSIC_INGAME"],
             ),
             ("t2.section.music_spotify", &["@LARP_SPOTIFY_SOURCE"]),
             ("t2.section.music_folder", &["@LARP_MUSIC_DIR"]),
@@ -1777,7 +1777,7 @@ mod tests {
         assert_eq!(section_of("LARP_SHARPENING"), ("t2.tab.graphics", "t2.section.dlss"));
         assert_eq!(section_of("LARP_NO_TEARING"), ("t2.tab.graphics", "t2.section.display"));
         assert_eq!(section_of("LARP_DLSS_NR_SKIN"), ("t2.tab.graphics", "t2.section.dlss5"));
-        for key in ["LARP_RADIO_MUSIC", "LARP_RADIO_SOURCE", "LARP_RADIO_VOLUME", "LARP_RADIO_SHUFFLE", "LARP_RADIO_TITLE"] {
+        for key in ["LARP_RADIO_MUSIC", "LARP_RADIO_SOURCE", "LARP_RADIO_VOLUME", "LARP_RADIO_SHUFFLE", "LARP_RADIO_TITLE", "LARP_RADIO_MUSIC_INGAME"] {
             assert_eq!(section_of(key), ("t2.tab.music", "t2.section.music_source"), "{key}");
         }
         assert_eq!(section_of("LARP_SPOTIFY_SOURCE"), ("t2.tab.music", "t2.section.music_spotify"));

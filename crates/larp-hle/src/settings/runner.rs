@@ -415,6 +415,17 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
     },
     RunnerOption {
+        key: "LARP_RADIO_MUSIC_INGAME",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Radio : musique dans le son du jeu", "Radio: music inside the game's sound"),
+        about: (
+            "Source dossier seulement : ta musique est mélangée dans le canal de la radio du jeu, à la place de la radio coupée, et passe par la suite de la chaîne audio du jeu comme elle. Non : elle joue sur une sortie audio à part, à côté du jeu (comme avant). Spotify n'est pas concerné : son son reste dans l'appli, jamais capté. Sans effet sans le mode radio ; pris en compte au lancement du jeu.",
+            "Folder source only: your music is mixed into the game's radio channel, in place of the radio that is cut, and goes through the rest of the game's audio chain as the radio does. No: it plays on an audio output of its own, beside the game (as before). Spotify is not affected: its sound stays in its app, never captured. No effect without the radio mode; read when the game starts.",
+        ),
+        values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
+    },
+    RunnerOption {
         key: "LARP_RADIO_MODE_KEY",
         category: Category::Advanced,
         experimental: true,
