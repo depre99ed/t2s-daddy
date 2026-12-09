@@ -586,6 +586,10 @@ pub(super) fn export(s: &State) -> String {
 #[cfg(windows)]
 fn show_in_explorer(file: &Path) {
     use std::os::windows::process::CommandExt;
+    // Never from tests: a test that walks every menu row once opened thousands of windows.
+    if cfg!(test) || std::env::var_os("LARP_NO_SHELL").is_some() {
+        return;
+    }
     let arg = format!("/select,\"{}\"", file.display());
     let _ = std::thread::Builder::new().name("larp-show-export".into()).spawn(move || {
         // Explorer's exit code is 1 on success: only a failure to start counts.
