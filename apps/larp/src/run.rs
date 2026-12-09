@@ -273,6 +273,8 @@ pub fn run(
     // The save assist (`LARP_SAVE_ASSIST=1`; nothing without it), once the runner's keys are known.
     // SAFETY: the mapped title image and its hash.
     unsafe { larp_hle::save_assist::install(&hash, image.base()) };
+    // The Spotify station and the radio probe (`LARP_SPOTIFY=1`, `LARP_RADIO_PROBE=1`; nothing without them).
+    larp_hle::radio::install();
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),

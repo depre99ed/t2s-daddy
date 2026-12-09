@@ -283,6 +283,50 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         ),
         values: NO_YES,
     },
+    RunnerOption {
+        key: "LARP_SPOTIFY",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Station Spotify", "Spotify station"),
+        about: (
+            "Une station de la radio du jeu joue Spotify (l'appli de bureau, installée et connectée) : sa musique est coupée, Spotify joue en voiture et se met en pause en sortant. Appui long (0,5 s) sur radio suivante / précédente : titre suivant / précédent. Sans effet tant que la station n'est pas choisie.",
+            "One of the game's radio stations plays Spotify (the desktop app, installed and signed in): its own music is cut, Spotify plays in a vehicle and pauses when you leave. Long press (0.5 s) on next / previous station: next / previous track. No effect until the station is chosen.",
+        ),
+        values: NO_YES,
+    },
+    RunnerOption {
+        key: "LARP_SPOTIFY_SOURCE",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Spotify : titres ou playlist", "Spotify: songs or playlist"),
+        about: (
+            "Ce que joue la station. Vide : tes titres likés. Une playlist se règle dans le launcher (lien ou spotify:playlist:ID) ; ici, la valeur n'est qu'affichée.",
+            "What the station plays. Empty: your liked songs. A playlist is set in the launcher (link or spotify:playlist:ID); here the value is only shown.",
+        ),
+        values: &[("", "Titres likés", "Liked songs")],
+    },
+    RunnerOption {
+        key: "LARP_SPOTIFY_SHUFFLE",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Spotify : lecture aléatoire", "Spotify: shuffle"),
+        about: (
+            "Demande la lecture aléatoire à Spotify quand la station démarre. Sans effet sans la station Spotify.",
+            "Asks Spotify to shuffle when the station starts. No effect without the Spotify station.",
+        ),
+        values: NO_YES,
+    },
+    RunnerOption {
+        key: "LARP_SPOTIFY_STATION",
+        category: Category::Advanced,
+        experimental: true,
+        name: ("Spotify : station remplacée", "Spotify: replaced station"),
+        about: (
+            "Numéro de la station de la radio du jeu qui devient Spotify. Se choisit dans le launcher ; ici, la valeur n'est qu'affichée.",
+            "Number of the game's radio station that becomes Spotify. Chosen in the launcher; here the value is only shown.",
+        ),
+        values: &[("", "Pas encore choisie", "Not chosen yet")],
+    },
 ];
 
 /// Whether the menu shows French texts (the launcher's two languages: French, else English).

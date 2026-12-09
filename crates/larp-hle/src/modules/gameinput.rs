@@ -554,6 +554,57 @@ fn the_menu_chord_goes_down_after_its_hold_and_holds_its_buttons_back() {
     assert!(!chord_whole(VIEW | MENU, MENU_CHORD) && !chord_whole(LEFT_SHOULDER | RIGHT_SHOULDER | VIEW, MENU_CHORD));
 }
 
+/// `LARP_RADIO_PROBE=1`: what the pads and the keyboard hold, as the host gave it, for the log
+/// (`crate::radio`). Nothing otherwise.
+fn radio_probe(pads: &[Option<PadState>; PADS], keys: &[KeyState]) {
+    if !crate::radio::probing() {
+        return;
+    }
+    let buttons = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
+    let triggers = pads.iter().flatten().fold(0u8, |t, p| t | u8::from(p.left_trigger > 0.5) | u8::from(p.right_trigger > 0.5) << 1);
+    let vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    crate::radio::probe_input(buttons, triggers, &vks);
+}
+
+/// `LARP_SPOTIFY=1`: the previous / next station buttons, held back from the title while they
+/// may become a long press (a track skip on the Spotify station), given back as a short tap when
+/// let go in time (`crate::radio`). Without the setting the pads pass as they are; the F10 menu
+/// owns the buttons while it is open.
+fn radio_station_keys(mut pads: [Option<PadState>; PADS]) -> [Option<PadState>; PADS] {
+    if !crate::radio::spotify_on() {
+        return pads;
+    }
+    if crate::settings::is_open() {
+        crate::radio::idle();
+        return pads;
+    }
+    let held = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
+    let (hide, inject) = crate::radio::filter(held);
+    if hide != 0 {
+        for pad in pads.iter_mut().flatten() {
+            pad.buttons &= !hide;
+        }
+    }
+    if inject != 0 {
+        if let Some(pad) = pads.iter_mut().flatten().next() {
+            pad.buttons |= inject;
+        }
+    }
+    pads
+}
+
+#[cfg(test)]
+#[test]
+fn the_radios_button_names_are_this_modules_bits() {
+    use crate::radio::button_bit;
+    for (name, bit) in [
+        ("MENU", MENU), ("VIEW", VIEW), ("A", A), ("B", B), ("X", X), ("Y", Y), ("UP", UP), ("DOWN", DOWN),
+        ("LEFT", LEFT), ("RIGHT", RIGHT), ("LB", LEFT_SHOULDER), ("RB", RIGHT_SHOULDER), ("L3", LEFT_STICK), ("R3", RIGHT_STICK),
+    ] {
+        assert_eq!(button_bit(name), Some(bit), "{name}");
+    }
+}
+
 /// The title's last motor levels per pad, as [`Hub::rumble`] last took them
 /// ([`RUMBLE_SET`] and the levels), set again when a [`pulse`] ends.
 static TITLE_LEVELS: [AtomicU64; PADS] = [const { AtomicU64::new(0) }; PADS];
@@ -1021,8 +1072,11 @@ impl Hub {
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
         let keys = perf_key(keys);
+        radio_probe(&pads, &keys);
+        crate::radio::tick();
         let (pads, keys) = save_keys(pads, keys);
         let (pads, chord) = menu_chord(pads);
+        let pads = radio_station_keys(pads);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys, chord) || larp_gpu::pipeline::holding_input();

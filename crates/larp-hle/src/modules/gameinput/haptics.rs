@@ -75,6 +75,7 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static LOG: AtomicBool = AtomicBool::new(false);
 static DESCRIBED: AtomicBool = AtomicBool::new(false);
+static RADIO_DESCRIBED: AtomicBool = AtomicBool::new(false);
 /// Linear gain, as f32 bits.
 static GAIN: AtomicU32 = AtomicU32::new(0);
 
@@ -226,6 +227,11 @@ unsafe fn pad_haptics_group(base: usize) -> Option<usize> {
 
 /// In front of the mixer's per-group output step.
 unsafe extern "system" fn output_step(group: usize) -> usize {
+    // The radio's probe and its silencing (`crate::radio`): two flags when both are off.
+    if crate::radio::probing() || crate::radio::muted() {
+        // SAFETY: the title's group, on its mixer thread, as below.
+        unsafe { radio_step(IMAGE.load(Ordering::Relaxed), group) };
+    }
     if ACTIVE.load(Ordering::Relaxed) {
         let base = IMAGE.load(Ordering::Relaxed);
         // SAFETY: the title's group, on its mixer thread, after the frame's mix and effects.
@@ -238,6 +244,58 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
     let original = TRAMPOLINE.load(Ordering::Relaxed);
     // SAFETY: our trampoline executes the displaced prologue and jumps back.
     unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(usize) -> usize>(original)(group) }
+}
+
+/// The radio's share of a group's output step: which group this is, the loudest sample of its
+/// channels for the probe, and silence in the radio's group when it is muted.
+///
+/// # Safety
+/// `group` is a group of the title's mixer, during its output step.
+unsafe fn radio_step(base: usize, group: usize) {
+    // SAFETY: globals of the mapped image; the manager and its groups are the title's, alive
+    // while its mixer runs; each buffer holds FRAME floats.
+    unsafe {
+        let manager = std::ptr::read_volatile((base + MANAGER) as *const usize);
+        if manager == 0 {
+            return;
+        }
+        let count = std::ptr::read_volatile((manager + GROUP_COUNT) as *const u32) as usize;
+        let groups = std::ptr::read_volatile((manager + GROUPS) as *const usize);
+        if groups == 0 || group < groups || (group - groups) % GROUP_SIZE != 0 {
+            return;
+        }
+        let index = (group - groups) / GROUP_SIZE;
+        if index >= count {
+            return;
+        }
+        if crate::radio::probing() && !RADIO_DESCRIBED.swap(true, Ordering::Relaxed) {
+            let id = base + PAD_HAPTICS_ID;
+            let around: Vec<u16> = (-16i32..16)
+                .map(|k| std::ptr::read_volatile((id as isize + 2 * k as isize) as *const u16))
+                .collect();
+            crate::radio::probe_describe(count, std::ptr::read_volatile(id as *const u16), &around);
+        }
+        let channels = (std::ptr::read_volatile((group + GROUP_CHANNELS) as *const u32) as usize).min(16);
+        let buffers = (group + GROUP_BUFFERS) as *const *mut f32;
+        let silence = crate::radio::muted() && crate::radio::radio_group().is_some_and(|g| usize::from(g) == index);
+        let mut peak = 0f32;
+        for c in 0..channels {
+            let buffer = std::ptr::read_volatile(buffers.add(c));
+            if buffer.is_null() {
+                continue;
+            }
+            if silence {
+                std::ptr::write_bytes(buffer, 0, FRAME);
+            } else if crate::radio::probing() {
+                for s in std::slice::from_raw_parts(buffer, FRAME) {
+                    peak = peak.max(s.abs());
+                }
+            }
+        }
+        if crate::radio::probing() {
+            crate::radio::note_group(index, count, peak);
+        }
+    }
 }
 
 /// Copies the group's frame into the ring.

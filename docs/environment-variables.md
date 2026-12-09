@@ -37,6 +37,12 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_HAPTICS_GAIN_DB` | float dB | `8.0` | Gain in dB applied to the `PadHaptics` USB actuator stream. |
 | `LARP_HAPTICS_LOG` | `0`, `1` | `0` | Logs `PadHaptics` mixer frame rates, drops, and peak levels every 5 seconds. |
 | `LARP_PAD_EFFECTS_LOG` | `0`, `1` | `0` | Logs PS5 R2 vehicle throttle notch state transitions. |
+| `LARP_SPOTIFY` | `0`, `1` | `0` (off: nothing runs) | One of the radio's stations plays the desktop Spotify app (no web API, no overlay; Windows' media controls, media keys as the fallback). In a vehicle on that station the app plays and the station's own music is silenced; leaving the station or the vehicle, pausing or opening the F10 menu pauses it. A long press (0.5 s) on the previous / next station button skips a track instead of changing station; a short press is never swallowed. Build 1.0.2.1. Inert until the current station and the radio's mixer group are wired in (`LARP_RADIO_PROBE`). |
+| `LARP_SPOTIFY_SOURCE` | empty, `spotify:playlist:ID` | empty | What the station plays: empty is the liked songs (`spotify:collection:tracks`); a playlist link (`spotify:playlist:ID`, an `open.spotify.com/playlist/ID` link or a bare id) otherwise. Anything else falls back to the liked songs (logged). |
+| `LARP_SPOTIFY_SHUFFLE` | `0`, `1` | `0` | Asks Spotify for shuffle when the station starts (not verified that the app's session honours it). |
+| `LARP_SPOTIFY_STATION` | whole number | unset | The radio station that becomes Spotify; unset: not chosen yet, the Spotify station never starts. |
+| `LARP_RADIO_PREV_BUTTON`, `LARP_RADIO_NEXT_BUTTON` | `LB`, `RB`, `LEFT`, `RIGHT`, `UP`, `DOWN`, `A`, `B`, `X`, `Y`, `L3`, `R3`, `VIEW`, `MENU` (also `L1`, `R1`, `DPAD_LEFT`...) | `LB`, `RB` | The pad buttons that change station, for the long press of `LARP_SPOTIFY`. The defaults are a guess to confirm with the probe. |
+| `LARP_RADIO_PROBE` | `0`, `1` | `0` | Diagnostic: writes to `play.log` (info, prefix `radio probe:`) the vehicle seat, every pad button and key press with its duration, and once a second the mixer groups that carry sound (group index, loudest sample in dB, frames), to find the current station and the radio's mixer group. Needs the mixer hook (`LARP_DS_HAPTICS` not `0`). |
 
 ### Display, HDR, Upscaling & Frame Generation
 | Variable | Values | Default | Description |
