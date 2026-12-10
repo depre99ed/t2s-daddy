@@ -65,6 +65,8 @@ pub(crate) struct Params {
     wet: f32,
     /// Where the car is heard from outside: -1 left, 0 ahead or behind, 1 right.
     pan: f32,
+    /// A last fade (linear gain, 1: none): the music dies away before it stops outside.
+    fade: f32,
 }
 
 const LOW_SHELF_HZ: f32 = 100.0;
@@ -76,13 +78,13 @@ const HIGH_SHELF_HZ: f32 = 5_000.0;
 /// down, tweeters rolling off near 13.5 kHz, narrower than the recording (the speakers are around
 /// you), a few early reflections. 2 dB lower to leave room for the bass.
 pub(crate) const CABIN: Params =
-    Params { low_db: 5.5, low_mid_db: -2.0, presence_db: 2.0, high_db: -4.0, cut_hz: 13_500.0, level_db: -2.0, width: 0.75, wet: 0.18, pan: 0.0 };
+    Params { low_db: 5.5, low_mid_db: -2.0, presence_db: 2.0, high_db: -4.0, cut_hz: 13_500.0, level_db: -2.0, width: 0.75, wet: 0.18, pan: 0.0, fade: 1.0 };
 /// A door open, the player at it: much of the detail spills out, lower, narrower.
 pub(crate) const DOOR_OPEN: Params =
-    Params { low_db: 2.0, low_mid_db: -1.0, presence_db: 1.0, high_db: -5.0, cut_hz: 5_000.0, level_db: -7.0, width: 0.45, wet: 0.08, pan: 0.0 };
+    Params { low_db: 2.0, low_mid_db: -1.0, presence_db: 1.0, high_db: -5.0, cut_hz: 5_000.0, level_db: -7.0, width: 0.45, wet: 0.08, pan: 0.0, fade: 1.0 };
 /// Outside, the doors closed: the body keeps the highs, the bass carries through; one source.
 pub(crate) const OUTSIDE: Params =
-    Params { low_db: 3.0, low_mid_db: 0.0, presence_db: 0.0, high_db: -6.0, cut_hz: 650.0, level_db: -15.0, width: 0.15, wet: 0.02, pan: 0.0 };
+    Params { low_db: 3.0, low_mid_db: 0.0, presence_db: 0.0, high_db: -6.0, cut_hz: 650.0, level_db: -15.0, width: 0.15, wet: 0.02, pan: 0.0, fade: 1.0 };
 
 /// Walking away (distance 1): this much lower, and the cutoff this much lower (in octaves).
 const AWAY_DB: f32 = -16.0;
@@ -92,6 +94,8 @@ const BEHIND_OCTAVES: f32 = 0.4;
 
 /// How fast the parameters glide (time constant): a door's swing.
 const GLIDE_S: f32 = 0.18;
+/// The direction glides faster: it follows the camera as it turns.
+const PAN_GLIDE_S: f32 = 0.04;
 /// The coefficients are remade every this many frames.
 const BLOCK: usize = 32;
 
@@ -119,6 +123,13 @@ static DISTANCE: AtomicU32 = AtomicU32::new(0);
 /// Where the car is heard from (-1 left to 1 right), and how much from behind (0 to 1), f32 bits.
 static PAN: AtomicU32 = AtomicU32::new(0);
 static BEHIND: AtomicU32 = AtomicU32::new(0);
+/// How far the last fade is (0 to 1), f32 bits.
+static GONE: AtomicU32 = AtomicU32::new(0);
+/// Where the car was left (f32 bits of x, y, z) and whether it is known.
+static CAR: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static CAR_KNOWN: AtomicBool = AtomicBool::new(false);
+/// The camera is taken as current for this long (it is read at each frame).
+const LISTENER_FRESH: std::time::Duration = std::time::Duration::from_millis(250);
 /// The folder's player is the music's source (the effects only touch it, not Spotify).
 static FOLDER: AtomicBool = AtomicBool::new(false);
 
@@ -139,11 +150,13 @@ pub(crate) struct Place {
     pub distance: f32,
     pub pan: f32,
     pub behind: f32,
+    /// The last fade before the music stops outside (0: none, 1: silent).
+    pub gone: f32,
 }
 
 impl Place {
     pub(crate) fn at(scene: Scene, distance: f32) -> Place {
-        Place { scene, distance, pan: 0.0, behind: 0.0 }
+        Place { scene, distance, pan: 0.0, behind: 0.0, gone: 0.0 }
     }
 }
 
@@ -152,11 +165,60 @@ pub(crate) fn set_place(p: Place) {
     DISTANCE.store(p.distance.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     PAN.store(p.pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
     BEHIND.store(p.behind.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    GONE.store(p.gone.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
 
+/// Where the car was left (`None`: not known, the place is then guessed by the radio's tick).
+pub(crate) fn set_car(at: Option<[f32; 3]>) {
+    if let Some(at) = at {
+        for (slot, v) in CAR.iter().zip(at) {
+            slot.store(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+    CAR_KNOWN.store(at.is_some(), Ordering::Release);
+}
+
+fn car() -> Option<[f32; 3]> {
+    CAR_KNOWN.load(Ordering::Acquire).then(|| [0, 1, 2].map(|i| f32::from_bits(CAR[i].load(Ordering::Relaxed))))
+}
+
+/// The car heard from the camera: how far (0 at [`NEAR_M`] or closer, 1 at [`FAR_M`] or further),
+/// from which side (-1 left, 1 right) and how much from behind (0 to 1).
+pub(crate) fn heard_from(car: [f32; 3], l: &crate::dlssfg::Listener) -> (f32, f32, f32) {
+    let v = [0, 1, 2].map(|i| car[i] - l.position[i]);
+    let metres = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if metres < 0.5 {
+        return (0.0, 0.0, 0.0);
+    }
+    let dot = |a: [f32; 3]| (a[0] * v[0] + a[1] * v[1] + a[2] * v[2]) / metres;
+    let distance = (metres / NEAR_M).max(1.0).log2() / (FAR_M / NEAR_M).log2();
+    (distance.clamp(0.0, 1.0), dot(l.right).clamp(-1.0, 1.0), (-dot(l.forward)).clamp(0.0, 1.0))
+}
+
+/// The music is heard from [`NEAR_M`] (next to the car) to [`FAR_M`] (walked away).
+pub(crate) const NEAR_M: f32 = 3.0;
+pub(crate) const FAR_M: f32 = 25.0;
+
+/// Where the music is heard from now. Outside, with the car's place known and the camera fresh,
+/// its direction and distance are worked out here, at each buffer of the player's output (not at
+/// the radio's slower tick): the sound turns as the camera turns.
 pub(crate) fn place() -> Place {
     let f = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
-    Place { scene: Scene::from_code(SCENE.load(Ordering::Relaxed)), distance: f(&DISTANCE), pan: f(&PAN), behind: f(&BEHIND) }
+    let mut p = Place {
+        scene: Scene::from_code(SCENE.load(Ordering::Relaxed)),
+        distance: f(&DISTANCE),
+        pan: f(&PAN),
+        behind: f(&BEHIND),
+        gone: f(&GONE),
+    };
+    if p.scene != Scene::Cabin
+        && let Some(at) = car()
+        && let Some((l, age)) = crate::dlssfg::listener()
+        && age < LISTENER_FRESH
+    {
+        (p.distance, p.pan, p.behind) = heard_from(at, &l);
+    }
+    p
 }
 
 /// The folder's player plays the music (set as the source is chosen).
@@ -182,6 +244,9 @@ pub(crate) fn target(place: Place) -> Params {
         p.cut_hz *= (-AWAY_OCTAVES * d - BEHIND_OCTAVES * place.behind.clamp(0.0, 1.0)).exp2();
         p.pan = place.pan.clamp(-1.0, 1.0);
     }
+    // The last fade: slow at first, then away (a raised cosine).
+    let gone = place.gone.clamp(0.0, 1.0);
+    p.fade = 0.5 + 0.5 * (PI * gone).cos();
     p
 }
 
@@ -324,7 +389,9 @@ impl Cabin {
         n.wet = lerp(n.wet, to.wet);
         n.low_mid_db = lerp(n.low_mid_db, to.low_mid_db);
         n.presence_db = lerp(n.presence_db, to.presence_db);
-        n.pan = lerp(n.pan, to.pan);
+        n.fade = lerp(n.fade, to.fade);
+        let k_pan = 1.0 - (-(frames as f32) / (PAN_GLIDE_S * self.rate)).exp();
+        n.pan += (to.pan - n.pan) * k_pan;
     }
 
     /// The sound now (for the tests).
@@ -373,7 +440,7 @@ impl Cabin {
                 self.absorb[c] += (*w - self.absorb[c]) * self.absorb_k;
                 *w = self.absorb[c];
             }
-            let g = db(p.level_db);
+            let g = db(p.level_db) * p.fade;
             f[0] = (l + p.wet * wet[0]) * g;
             f[1] = (r + p.wet * wet[1]) * g;
         }
@@ -514,11 +581,12 @@ mod tests {
 
     #[test]
     fn the_shared_place_reads_back() {
-        let p = Place { scene: Scene::Outside, distance: 0.4, pan: -0.5, behind: 0.25 };
+        let p = Place { scene: Scene::Outside, distance: 0.4, pan: -0.5, behind: 0.25, gone: 0.5 };
         set_place(p);
         assert_eq!(place(), p);
+        set_car(None);
         set_place(Place { pan: 7.0, ..Place::at(Scene::Cabin, 3.0) });
-        assert_eq!(place(), Place { scene: Scene::Cabin, distance: 1.0, pan: 1.0, behind: 0.0 });
+        assert_eq!(place(), Place { scene: Scene::Cabin, distance: 1.0, pan: 1.0, behind: 0.0, gone: 0.0 });
     }
 
     #[test]
@@ -537,5 +605,30 @@ mod tests {
         assert!(level(0.0).abs() < 0.5);
         // The cabin is never panned.
         assert_eq!(target(Place { pan: 1.0, ..Place::at(Scene::Cabin, 0.0) }).pan, 0.0);
+    }
+
+    #[test]
+    fn the_last_fade_dies_away_smoothly_to_silence() {
+        let at = |gone: f32| target(Place { gone, ..Place::at(Scene::Outside, 1.0) }).fade;
+        assert_eq!(at(0.0), 1.0);
+        assert!(at(1.0).abs() < 1e-6);
+        // Slow at first: a tenth of the way only takes a few percent.
+        assert!(at(0.1) > 0.97);
+        let mut last = 1.0;
+        for i in 1..=20 {
+            let g = at(i as f32 / 20.0);
+            assert!(g <= last && last - g < 0.09, "{last} -> {g}");
+            last = g;
+        }
+    }
+
+    #[test]
+    fn the_car_is_heard_from_where_it_is() {
+        let l = crate::dlssfg::Listener { position: [0.0, 0.0, 0.0], right: [1.0, 0.0, 0.0], forward: [0.0, 1.0, 0.0] };
+        let (d, pan, behind) = heard_from([3.0, 0.0, 0.0], &l);
+        assert!(d == 0.0 && pan > 0.99 && behind == 0.0);
+        let (d, pan, behind) = heard_from([-1.0, -25.0, 0.0], &l);
+        assert!(d > 0.99 && pan < 0.0 && behind > 0.99);
+        assert_eq!(heard_from([0.1, 0.0, 0.0], &l), (0.0, 0.0, 0.0));
     }
 }

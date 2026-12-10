@@ -357,6 +357,39 @@ fn in_play(base: usize) -> bool {
     }
 }
 
+/// The vehicle the local player sits in (its entity's address), in play; `None` on foot.
+pub fn vehicle_entity() -> Option<u64> {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 || !in_play(base) {
+        return None;
+    }
+    // SAFETY: the 1.0.2.1 image's local player, then its entity state, each pointer checked.
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if !ptr_ok(player) {
+            return None;
+        }
+        let handle = ((player + 0x9c) as *const u32).read_unaligned();
+        vehicle_ped_is_in(base, player, handle)
+    }
+}
+
+/// The first `count` floats of a vehicle's entity (`count` at most 256: 1 KiB, well inside it),
+/// for the radio's search of where the entity keeps its position.
+pub fn vehicle_floats(entity: u64, count: usize) -> Option<Vec<f32>> {
+    if !ptr_ok(entity) || count > 256 {
+        return None;
+    }
+    // SAFETY: `entity` is the vehicle [`vehicle_entity`] just gave, checked as one; a vehicle's
+    // entity is far larger than 1 KiB.
+    unsafe {
+        if ((entity + 0x30) as *const u8).read() != ENTITY_TYPE_VEHICLE {
+            return None;
+        }
+        Some((0..count).map(|i| ((entity + 4 * i as u64) as *const f32).read_unaligned()).collect())
+    }
+}
+
 /// The title is in play now (no front end, pause or map, and a local player): a seat of `None`
 /// is then the player on foot, not a pause. `false` when the build is not known (nothing read).
 pub fn in_play_now() -> bool {

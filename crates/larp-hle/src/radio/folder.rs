@@ -608,7 +608,7 @@ mod os {
             let mut ramp = ramp_len;
             loop {
                 // The commands: wait for one while there is nothing to play.
-                // While it plays it wakes 50 times a second to keep about 120 ms in the output.
+                // While it plays it wakes about 65 times a second to keep about 70 ms in the output.
                 let wait = if paused || track.is_none() { Duration::from_millis(30) } else { Duration::from_millis(15) };
                 let mut cmd = match rx.recv_timeout(wait) {
                     Ok(c) => Some(c),
@@ -638,7 +638,9 @@ mod os {
                     continue;
                 };
                 let padding = client.GetCurrentPadding()?;
-                let fill = ((rate * 0.12) as u32).min(size);
+                // About 70 ms queued: enough at a wake every 15 ms, short so that the car's direction
+                // and the fades follow the game closely.
+                let fill = ((rate * 0.07) as u32).min(size);
                 let room = fill.saturating_sub(padding).min(2048) as usize;
                 if room < 256 {
                     continue;

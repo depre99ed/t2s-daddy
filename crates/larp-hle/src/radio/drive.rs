@@ -1,6 +1,6 @@
 //! The music's volume, on a thread of its own that does nothing else.
 //!
-//! The volume is `base x equal-power fade x follow of the game's radio` (`fader.rs`). The thread
+//! The volume is `base x smooth fade x follow of the game's radio` (`fader.rs`). The thread
 //! moves it in steps of about 12 ms while it moves, and sleeps while it does not (a condition
 //! variable, no timer): a steady music costs nothing. It makes no call that waits for anything
 //! but the audio session's volume (Spotify's, in Windows' mixer) or an atomic (the folder
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::fader::{Fader, Smoother, equal_power, volume, worth_sending};
+use super::fader::{Fader, Smoother, smooth as fade_curve, volume, worth_sending};
 use super::volume::Mixer;
 
 /// How often the volume moves while it moves.
@@ -269,7 +269,7 @@ fn run(shared: &'static Shared, on_faded: impl Fn()) {
                 // The fade waits for the app's audio session: it does not run unseen.
                 let blocked = last_set.is_none();
                 let (position, follow) = if blocked { (fade.position(), smooth.gain()) } else { (fade.step(dt, want), smooth.step(dt, level)) };
-                let v = volume(base, equal_power(position), follow);
+                let v = volume(base, fade_curve(position), follow);
                 let moved = last_set.is_none_or(|l| (l - v).abs() >= 0.0004 || (v == 0.0 && l != 0.0));
                 if moved {
                     if apply(v, &folder, &mut mixer) {

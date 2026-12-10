@@ -14,6 +14,13 @@ pub(crate) fn equal_power(x: f32) -> f32 {
     (x.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin()
 }
 
+/// The gain of a fade at `x` (0 to 1) as the music's volume moves: a raised cosine, which starts
+/// and ends gently (no audible step when the radio comes on or goes off), unlike the
+/// equal-power quarter sine that leaps at the start.
+pub(crate) fn smooth(x: f32) -> f32 {
+    0.5 - 0.5 * (x.clamp(0.0, 1.0) * std::f32::consts::PI).cos()
+}
+
 /// A position from 0 (silent) to 1 (in) that moves at a fixed speed; [`Fader::gain`] is the
 /// equal-power gain of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -210,5 +217,15 @@ mod tests {
             assert!(t_up < 10.0);
         }
         assert!(t_up > t, "{t_up} s up, {t} s down");
+    }
+
+    #[test]
+    fn the_smooth_fade_starts_and_ends_gently() {
+        assert_eq!(smooth(0.0), 0.0);
+        assert!((smooth(1.0) - 1.0).abs() < 1e-6);
+        assert!((smooth(0.5) - 0.5).abs() < 1e-6);
+        // The first and last tenth move little; the quarter sine leaps at the start.
+        assert!(smooth(0.1) < 0.03 && equal_power(0.1) > 0.15);
+        assert!(smooth(0.9) > 0.97);
     }
 }
