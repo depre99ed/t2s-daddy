@@ -293,6 +293,11 @@ pub(crate) struct Config {
     /// `LARP_RADIO_CABIN`: the folder's music sounds as from the car's speakers, then from outside
     /// the car once the player gets out (`cabin.rs`; on by default, `0` turns it off).
     pub cabin: bool,
+    /// `LARP_RADIO_CAR_FINDER=1`: the car's position is looked for in its entity while driving
+    /// (`carpos.rs`) and used once out. Off by default: in play the triple it found was not the
+    /// car (the music came from the wrong side, far and muffled); the place the camera gives once
+    /// out sounded right.
+    pub car_finder: bool,
     /// `LARP_RADIO_MUSIC_INGAME=1`: the folder's music is mixed into the game's radio group (off by
     /// default: that group does not reach the output, the probe showed it; kept for the probe).
     pub ingame: bool,
@@ -474,6 +479,7 @@ impl Config {
             duck_db,
             group,
             cabin: !text("LARP_RADIO_CABIN").is_some_and(|v| !flag(Some(&v))),
+            car_finder: text("LARP_RADIO_CAR_FINDER").is_some_and(|v| flag(Some(&v))),
             ingame: text("LARP_RADIO_MUSIC_INGAME").is_some_and(|v| flag(Some(&v))),
             xma: text("LARP_RADIO_MUSIC_XMA").is_some_and(|v| flag(Some(&v))),
             xma_contexts: text("LARP_RADIO_XMA_CONTEXTS").map(|v| xma::parse_contexts(&v)).unwrap_or_default(),
@@ -1324,7 +1330,7 @@ pub(crate) fn tick() {
             core.out_at = Some(now);
             core.out_pending = true;
             // Where the car was when the player was last in it; else the camera places it.
-            core.car = core.car_seen;
+            core.car = if c.car_finder { core.car_seen } else { None };
         }
         if core.out_pending && vehicle {
             core.out_at = None;
@@ -1334,7 +1340,7 @@ pub(crate) fn tick() {
             Some(false) if block == Some("out of vehicle") && (core.out_at.is_some() || lingers) => {
                 if core.out_at.is_none() {
                     core.out_at = Some(now);
-                    core.car = core.car_seen;
+                    core.car = if c.car_finder { core.car_seen } else { None };
                 }
                 core.out_pending = false;
             }
@@ -1383,7 +1389,7 @@ pub(crate) fn tick() {
         let listener = crate::dlssfg::listener().filter(|(_, age)| *age < Duration::from_secs(1)).map(|(l, _)| l);
         // In the car, where it is: once the place of its position in the entity is known (found
         // while driving), read at each tick.
-        if c.cabin && in_car {
+        if c.cabin && c.car_finder && in_car {
             let entity = crate::vehicle::vehicle_entity();
             let floats = entity.and_then(|v| crate::vehicle::vehicle_floats(v, carpos::FLOATS));
             if let (Some(v), Some(floats)) = (entity, floats) {
