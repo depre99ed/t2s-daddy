@@ -656,6 +656,34 @@ pub struct SettingsManager {
     pub set_slot: usize,
 }
 
+/// The title's own globals for the world LOD scale and the distance made of
+/// it (`larp_hle::settings` `lodhold`). The scale is a f32 the title's
+/// settings apply fills from the block's `lodScale` (+0x524), its LOD
+/// start-up (+0x1df504d, a `vmovups` of a 1.0 broadcast) sets to 1.0 and a
+/// subsystem init (+0x5c7c855, a 32-byte `vmovups` of zeros) sets to 0.0;
+/// a per-frame consumer (+0x3e579ed) divides by it. The distance is made
+/// of it by the apply (`clamp(scale, 0, 1) * 950 + 50`, store at
+/// +0x5edec03) and is never clobbered: the hold only reads it.
+///
+/// Every direct rip-relative access of both globals in build 1.0.2.1's
+/// image was listed again for this table (the scale: loads at +0x45f476 and
+/// +0x45f483, stores at +0x1df504d, +0x5c7c855 and the apply's +0x2243612,
+/// the divide at +0x3e579ed; the distance: the apply's store at +0x5edec03
+/// and one load at +0x4ff64ea). The addresses were
+/// first named by ToLIManl/VIctory-Hydra (GPL-3.0, ecbd78be7 "Stage 14")
+/// and in `larpcity/larp` PR 1937; the code here is ours.
+#[derive(Debug, Clone, Copy)]
+pub struct LodScale {
+    /// Offset in the image of the world LOD scale (a f32).
+    pub scale: usize,
+    /// Offset in the image of the distance made of it (a f32).
+    pub metres: usize,
+    /// Code the table was read from, compared before anything is held: the
+    /// offset in the image and the bytes there (the LOD start-up's store,
+    /// the apply's store).
+    pub sites: &'static [(usize, &'static [u8])],
+}
+
 /// The streaming pager's entry points, which the layer's allocator
 /// (`larp_gpu::pager`) replaces whole: every call the rest of the title
 /// makes into the pager for memory, and the readback's destination, which
@@ -1249,6 +1277,9 @@ pub struct Hooks {
     /// `stream_band`).
     pub stream_band: Option<Function>,
     pub settings: Option<SettingsManager>,
+    /// The world LOD scale the layer holds (`apps/larp` `hooks.rs`
+    /// `lod_scale`).
+    pub lod_scale: Option<LodScale>,
     pub copy_back: Option<CopyBack>,
     pub mip_counts: Option<MipCounts>,
     pub video_planes: Option<VideoPlanes>,
@@ -1695,6 +1726,17 @@ const HOOKS: &[Hooks] = &[Hooks {
         restart_flag_at: 0x248B,
         set_slot: 0x40,
     }),
+    // The world LOD scale (a f32) and the distance made of it. Sites: the
+    // LOD start-up's 1.0 store (vmovups [rip+0x083691ab], xmm0) and the
+    // apply's store (vmovss [rip+0x07f1abe6], xmm0).
+    lod_scale: Some(LodScale {
+        scale: 0xA15_E200,
+        metres: 0x6B5_20B0,
+        sites: &[
+            (0x1DF_504D, &[0xC5, 0xF8, 0x11, 0x05, 0xAB, 0x91, 0x36, 0x08]),
+            (0x224_3612, &[0xC5, 0xFA, 0x11, 0x05, 0xE6, 0xAB, 0xF1, 0x07]),
+        ],
+    }),
     copy_back: Some(CopyBack {
         // push rsi, rdi, rbx; sub rsp, 20h.
         view_init: Function { rva: 0x1FE_2E30, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
@@ -2025,5 +2067,28 @@ mod tests {
             .and_then(|h| h.audio_mix_unlock)
             .expect("the build's entry");
         assert_eq!(p.patched(), Some([0x0F, 0x84, 0x32, 0x05, 0x00, 0x00]));
+    }
+
+    /// Each site of the world LOD scale's table is a rip-relative `vmovups` /
+    /// `vmovss` store (4 opcode bytes, a disp32) that lands on the scale
+    /// global: the table's offsets and bytes agree with each other.
+    #[test]
+    fn the_lod_scale_sites_store_to_the_scale_global() {
+        for h in HOOKS {
+            let Some(r) = h.lod_scale else { continue };
+            assert!(!r.sites.is_empty());
+            for (rva, bytes) in r.sites {
+                assert_eq!(bytes.len(), 8);
+                assert_eq!(bytes[..2], [0xC5, bytes[1]], "a two-byte VEX prefix");
+                assert_eq!(bytes[2], 0x11, "a store");
+                assert_eq!(bytes[3], 0x05, "rip-relative, register 0");
+                let disp = i32::from_le_bytes(bytes[4..].try_into().unwrap()) as i64;
+                assert_eq!(*rva as i64 + 8 + disp, r.scale as i64, "site {rva:#x}");
+            }
+        }
+        let r = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+            .and_then(|h| h.lod_scale)
+            .expect("the build's entry");
+        assert_eq!((r.scale, r.metres), (0xA15_E200, 0x6B5_20B0));
     }
 }

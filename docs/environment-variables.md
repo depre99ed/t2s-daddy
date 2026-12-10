@@ -118,6 +118,7 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_FIRST_PERSON` | `0`, `1` | `0` | The title's own first-person view (also the `F10` `first_person` row and `F7` in game). Game build 1.0.2.1 only. |
 | `LARP_PERF_OVERLAY` | `mini` (or any other value: `small`, and `1` or `medium`, the size it once had); `0`, `off` or blank (none) | off | Shows the performance strip (`F9`) from the start; `F9` toggles it in game. Case and surrounding spaces are ignored. Set, it fixes the `F10` menu's start row. |
 | `LARP_STRETCH` | `0`, `1` | `0` (off) | `1` stretches the picture to the window instead of keeping its aspect with black letter/pillar-box bars on non-16:9 windows. |
+| `LARP_LOD_HOLD` | `0`/`off`, `1`/`on` | `1` (on) | Keeps the title's world LOD scale where `settings.ini`'s `lod_scale` wants it (build 1.0.2.1). The title's LOD start-up resets it to 1.0 and a subsystem init to 0.0 some time into a run (its per-frame consumer divides by it), so the setting was lost after about a minute. With `lod_scale` set the value is put back whenever the title replaces it; at `default` only an impossible scale (0, negative, NaN) is repaired, to the title's own value (1.0 if none). `0` stops the writes only: the scale in force and the detail distance are still said in the log (`lod: world LOD scale in force ...`, once in 30 s at most). |
 
 ### Save assist (off by default; [sauvegardes.md](sauvegardes.md))
 | Variable | Values | Default | Description |

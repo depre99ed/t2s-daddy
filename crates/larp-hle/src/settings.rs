@@ -21,6 +21,7 @@
 mod effect;
 mod extra;
 mod file;
+mod lodhold;
 mod look;
 mod menu;
 mod pointer;
@@ -165,6 +166,9 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
+/// The title's settings manager update's condition was hooked: it is asked
+/// every frame, and the world LOD scale's hold rides on it.
+static LIVE: AtomicBool = AtomicBool::new(false);
 /// Whether the F10 settings menu overlay is currently open (lock-free read).
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -666,6 +670,7 @@ fn alt_enter_switched(borderless: bool) {
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
+    LIVE.store(live, Ordering::Relaxed);
     if let Some(s) = state().as_mut() {
         s.manager = Some(manager);
         s.live = live;
@@ -675,6 +680,25 @@ pub fn hooked(manager: &'static SettingsManager, live: bool) {
         let _ = count::TABLE.set(manager);
         larp_gpu::on_report(count::report);
     }
+}
+
+/// Whether the title's update's condition is hooked (a change made while the
+/// title runs takes effect at once, and [`asking`] runs every frame).
+pub fn live() -> bool {
+    LIVE.load(Ordering::Relaxed)
+}
+
+/// Where the title keeps its world LOD scale and the distance made of it, in
+/// the running image (`larp_game::hooks::LodScale` plus the base).
+pub fn lod_scale_at(scale: usize, metres: usize) {
+    lodhold::install(scale, metres);
+}
+
+/// One look at the title's world LOD scale: put back when the title replaced
+/// it (see `lodhold`), and said in the log every 30 s at most. Called every
+/// frame by [`asking`], or by a thread where that is not hooked.
+pub fn lod_scale_once() {
+    lodhold::once();
 }
 
 /// Diagnostics: what the hooks of the manager's update and of its condition
@@ -885,11 +909,13 @@ pub unsafe fn applying(block: *mut u8) {
     s.applied = true;
     let mut ours = Vec::new();
     for o in &mut s.opts {
+        let lod = o.def.key == "lod_scale";
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        match o.written() {
+        let written = o.written();
+        match written {
             None => o.title = Some(was),
             Some(v) => {
                 if first {
@@ -911,6 +937,11 @@ pub unsafe fn applying(block: *mut u8) {
                     );
                 }
             }
+        }
+        if lod {
+            // What the world LOD scale is held at from now on: our value, or
+            // the title's own when the option is at default.
+            lodhold::set_want(lodhold::want(written, o.title));
         }
     }
     if first {
@@ -952,10 +983,14 @@ pub unsafe fn updating(manager: usize) {
 /// the update commits the change in the same frame. A change of the
 /// restart list needs no update (`larp_game::settings::When::Reset`).
 ///
+/// The frame's ask is also where the world LOD scale is held
+/// ([`lod_scale_once`]), before any return.
+///
 /// # Safety
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
+    lod_scale_once();
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {

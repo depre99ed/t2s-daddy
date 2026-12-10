@@ -2182,6 +2182,43 @@ pub fn settings(blake3_hex: &str, base: usize) {
     larp_hle::settings::hooked(m, live);
 }
 
+/// Holds the title's world LOD scale (`larp_hle::settings`, `lodhold`) in
+/// the image at `base`, if it is a build we have the globals for
+/// (`larp_game::hooks::LodScale`): the title's LOD start-up stores 1.0 over
+/// it and a subsystem init 0.0, some time into a run, and its per-frame
+/// consumer divides by it. The check runs at the entry of the settings
+/// manager update's condition, which the title asks every frame; where that
+/// is not hooked, a thread looks every half second. `LARP_LOD_HOLD=0` stops
+/// the writes; the scale in force is still said in the log. Call before the
+/// title runs, after `settings`.
+pub fn lod_scale(blake3_hex: &str, base: usize) {
+    const WITHOUT: &str = "the title's LOD start-up wins after it runs";
+    let Some(r) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.lod_scale.as_ref()) else {
+        tracing::warn!("hook: none for this build (world LOD scale): {WITHOUT}");
+        return;
+    };
+    for (rva, bytes) in r.sites {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`.
+        if unsafe { std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) } != *bytes {
+            tracing::warn!("hook: the code at title+{rva:#x} is not what the world LOD scale's table names: {WITHOUT}");
+            return;
+        }
+    }
+    larp_hle::settings::lod_scale_at(base + r.scale, base + r.metres);
+    if larp_hle::settings::live() {
+        tracing::info!("lod: world LOD scale at title+{:#x}, looked at every frame (LARP_LOD_HOLD=0 to only report)", r.scale);
+        return;
+    }
+    tracing::info!("lod: world LOD scale at title+{:#x}, the update's condition is not watched: a thread looks every half second", r.scale);
+    let started = std::thread::Builder::new().name("larp-lod".to_owned()).spawn(|| loop {
+        larp_hle::settings::lod_scale_once();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    });
+    if let Err(error) = started {
+        tracing::warn!("lod: the world LOD scale's thread did not start: {error}");
+    }
+}
+
 /// The title's camera selector as it was, the accessor of the object that
 /// holds the view mode, and the mode's offset in it
 /// (`larp_game::hooks::FirstPerson`).
