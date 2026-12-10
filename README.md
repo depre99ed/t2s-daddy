@@ -7,6 +7,13 @@ Unofficial PC runner, the default runner of T2 Launcher (formerly Leonida Launch
 - Panneau F9 à placer, à dimensionner et à personnaliser (infos, fond, couleurs) · F9 panel you can place, size and customise
 - Sauvegarde au combo LB + RB + croix bas (ou F11) et rappel après 15 min sans sauvegarde · save combo and reminder
 
+## Nouveautés de la 1.2.3-t2.6 · What's new in 1.2.3-t2.6
+
+- **Son de voiture sur la musique du dossier `musique`** (`LARP_RADIO_CABIN`, activé par défaut) : dans le véhicule on entend l'habitacle (basses, aigus adoucis, petites réflexions) ; en descendant, la musique s'entend de l'extérieur (portière ouverte, puis fermée, puis qui s'éloigne) avant de s'éteindre en douceur. Le son suit la direction de la caméra · **car sound on the `musique` folder's music** (on by default): the cabin in the vehicle, then heard from outside once you get out, following the camera's direction. Spotify n'est pas concerné · Spotify is not affected.
+- Menu F10 : navigation à la manette (haut / bas changent de ligne, gauche / droite changent la valeur), **choisir n'applique plus tout de suite** (sélection en attente, A pour appliquer), recherche dans tous les onglets, filtres rapides, animations, nouveau curseur · F10 menu: pad navigation, a choice is applied only with A, search across every tab, quick filters, motion, new cursor.
+- Échelle de LOD du monde maintenue comme dans `settings.ini` (`LARP_LOD_HOLD`, activé par défaut) · the world LOD scale is held where `settings.ini` wants it.
+- Essais **coupés par défaut**, pour les curieux : musique mêlée à la radio du jeu (`LARP_RADIO_MUSIC_INGAME`, `LARP_RADIO_MUSIC_XMA`), recherche de la position de la voiture (`LARP_RADIO_CAR_FINDER`), lectures parallèles des archives (`LARP_DSTORAGE_PARALLEL_READS`), seconde chance des textures sans propriétaire (`LARP_OWNERLESS_SECOND_CHANCE`) · off-by-default experiments, listed in `docs/environment-variables.md`.
+
 ## Nouveautés de la 1.2.3-t2.5 · What's new in 1.2.3-t2.5
 
 - **Mode musique** : dans un véhicule, la radio du jeu est remplacée par l'appli Spotify de bureau (pilotée par les commandes multimédia de Windows) ou par les fichiers que vous mettez dans le dossier `musique` à côté de `bin\` (MP3, FLAC, OGG, WAV, M4A). Rien n'est téléchargé et **aucune musique n'est fournie**. Touche F3 / double appui bas de la croix pour l'activer, F2 / F1 pour changer de piste, titre affiché à chaque piste · **music mode**: in a vehicle the game's radio is replaced by the desktop Spotify app (driven through Windows' media controls) or by the files you put in the `musique` folder next to `bin\`. Nothing is downloaded and **no music is provided**.

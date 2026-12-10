@@ -24,15 +24,15 @@ macro_rules! product_name {
 /// This build's version as the player sees it.
 macro_rules! product_version {
     () => {
-        "1.2.3-t2.5"
+        "1.2.3-t2.6"
     };
 }
 
-/// The program's name and this build's version, in one place: "T2's Daddy 1.2.3-t2.5".
+/// The program's name and this build's version, in one place: "T2's Daddy 1.2.3-t2.6".
 pub const PRODUCT: &str = concat!(product_name!(), " ", product_version!());
 /// [`PRODUCT`]'s name: "T2's Daddy".
 pub const PRODUCT_NAME: &str = product_name!();
-/// [`PRODUCT`]'s version: "1.2.3-t2.5".
+/// [`PRODUCT`]'s version: "1.2.3-t2.6".
 pub const PRODUCT_VERSION: &str = product_version!();
 /// The program's file, in the install's `bin` folder (it was `larp.exe` before 1.2.3-t2.2).
 pub const EXE_NAME: &str = "T2sDaddy.exe";
