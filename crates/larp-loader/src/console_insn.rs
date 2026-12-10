@@ -23,9 +23,10 @@
 //! The decoding, the bit-field arithmetic and the loop's arithmetic touch no
 //! Windows interface; the rest is compiled for Windows only.
 
+use std::sync::atomic::AtomicU32;
 use iced_x86::{Code, Decoder, DecoderError, DecoderOptions, OpKind, Register};
 #[cfg(windows)]
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 #[cfg(windows)]
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCache, M128A};
 #[cfg(windows)]
@@ -51,8 +52,37 @@ const WINDOW: usize = 64;
 /// next exception.
 const ZERO_BUDGET: u64 = 1 << 30;
 /// The answers a remembered region gives before it is forgotten, so that a
-/// region freed or protected meanwhile does not stay writable for long.
-const REGION_USES: u32 = 4096;
+/// region freed or protected meanwhile does not stay writable for long. Was
+/// 4096; 65 536 asks Windows 16 times less (a `VirtualQuery` takes
+/// milliseconds in the title's large heaps) and the memory is still checked
+/// again every few thousand frames at most. `LARP_CLZERO_REGION_USES`
+/// changes it (0 or anything that is not a number: this value).
+const REGION_USES: u32 = 65_536;
+/// The variable that changes [`REGION_USES`].
+const REGION_USES_VAR: &str = "LARP_CLZERO_REGION_USES";
+/// The answers a remembered region gives, as set by [`configure`]; read on
+/// the path of every exception, so it is an atomic and never the environment.
+static REGION_USES_SET: AtomicU32 = AtomicU32::new(REGION_USES);
+
+/// The answers a region gives for the variable's text: the default for
+/// nothing, zero, or what is not a number.
+fn parse_region_uses(text: Option<&str>) -> u32 {
+    match text.and_then(|t| t.trim().parse::<u32>().ok()) {
+        Some(n) if n > 0 => n,
+        _ => REGION_USES,
+    }
+}
+
+/// Reads `LARP_CLZERO_REGION_USES` once; called before the handler is
+/// installed, because the handler itself must not read the environment.
+pub(crate) fn configure() {
+    let value = std::env::var(REGION_USES_VAR).ok();
+    let uses = parse_region_uses(value.as_deref());
+    REGION_USES_SET.store(uses, Relaxed);
+    if uses != REGION_USES {
+        tracing::info!(uses, "clzero emulation: a remembered memory region answers {uses} times before Windows is asked again ({REGION_USES_VAR})");
+    }
+}
 /// The lengths a `clwb` with a memory operand can have.
 const CLWB_LEN: std::ops::RangeInclusive<u64> = 4..=15;
 /// The bytes left in the faulting instruction's page from which the caller
@@ -410,7 +440,7 @@ impl Regions {
     };
 
     /// The end of a remembered region that holds `at`; each answer is one of
-    /// the region's [`REGION_USES`].
+    /// the region's allowance (see [`REGION_USES`]).
     fn find(&mut self, at: u64) -> Option<u64> {
         let slot = self
             .slots
@@ -420,14 +450,14 @@ impl Regions {
         Some(slot.1)
     }
 
-    fn remember(&mut self, start: u64, end: u64) {
+    fn remember(&mut self, start: u64, end: u64, uses: u32) {
         let i = self
             .slots
             .iter()
             .position(|s| s.2 == 0)
             .unwrap_or(self.next % self.slots.len());
         if let Some(slot) = self.slots.get_mut(i) {
-            *slot = (start, end, REGION_USES);
+            *slot = (start, end, uses);
         }
         self.next = (i + 1) % self.slots.len();
     }
@@ -739,7 +769,7 @@ fn writable_end(at: u64) -> Option<u64> {
     let end = start.saturating_add(info.RegionSize as u64);
     let _ = REGIONS.try_with(|r| {
         let mut regions = r.get();
-        regions.remember(start, end);
+        regions.remember(start, end, REGION_USES_SET.load(Relaxed));
         r.set(regions);
     });
     Some(end)
@@ -818,4 +848,68 @@ unsafe fn jump_over(at: u64, len: usize) -> bool {
     };
     REPLACING.store(false, std::sync::atomic::Ordering::Release);
     replaced
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+
+    #[test]
+    fn the_variable_parses_to_the_default_when_unset_zero_or_invalid() {
+        assert_eq!(REGION_USES, 65_536);
+        assert_eq!(parse_region_uses(None), REGION_USES);
+        assert_eq!(parse_region_uses(Some("0")), REGION_USES);
+        assert_eq!(parse_region_uses(Some("")), REGION_USES);
+        assert_eq!(parse_region_uses(Some("many")), REGION_USES);
+        assert_eq!(parse_region_uses(Some("-5")), REGION_USES);
+        assert_eq!(parse_region_uses(Some("99999999999")), REGION_USES);
+        assert_eq!(parse_region_uses(Some(" 4096 ")), 4096);
+        assert_eq!(parse_region_uses(Some("7")), 7);
+    }
+
+    #[test]
+    fn a_remembered_region_expires_after_its_answers() {
+        let mut regions = Regions::EMPTY;
+        regions.remember(0x1000, 0x3000, 3);
+        for _ in 0..3 {
+            assert_eq!(regions.find(0x2000), Some(0x3000));
+        }
+        assert_eq!(regions.find(0x2000), None, "expired: Windows must be asked again");
+        assert_eq!(regions.find(0x5000), None, "outside any region");
+    }
+
+    /// A region freed (and then given back read-only at the same place) is
+    /// refused as soon as its allowance is spent: the memory is never written
+    /// on the strength of an answer older than the allowance.
+    #[cfg(windows)]
+    #[test]
+    fn a_region_freed_then_reused_is_refused_once_its_answers_run_out() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree,
+        };
+        let uses = REGION_USES_SET.load(Relaxed);
+        // SAFETY: a private allocation of one page, freed below.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+        assert!(!base.is_null());
+        let at = base as u64 + 8;
+        assert_eq!(writable_end(at), Some(base as u64 + 0x1000));
+        // SAFETY: frees the page allocated above.
+        assert_ne!(unsafe { VirtualFree(base, 0, MEM_RELEASE) }, 0);
+        // The allowance is still being spent: the old answer holds, one less each time (the first
+        // query gave `uses` of them).
+        for _ in 0..uses {
+            assert_eq!(writable_end(at), Some(base as u64 + 0x1000));
+        }
+        // Freed: nothing is mapped there any more.
+        assert_eq!(writable_end(at), None);
+        // The same address given back read-only is refused too.
+        // SAFETY: asks for the freed address again; null if somebody took it meanwhile.
+        let again = unsafe { VirtualAlloc(base, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READONLY) };
+        if !again.is_null() {
+            assert_eq!(writable_end(at), None);
+            // SAFETY: frees the page allocated just above.
+            unsafe { VirtualFree(again, 0, MEM_RELEASE) };
+        }
+    }
 }
