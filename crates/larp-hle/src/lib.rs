@@ -37,7 +37,6 @@ pub mod radio;
 pub mod rainrange;
 pub mod runtime;
 pub mod mapmouse;
-pub mod save_assist;
 pub mod settings;
 pub mod vehicle;
 

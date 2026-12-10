@@ -69,8 +69,6 @@ fn badges(s: &State, item: Item) -> Vec<(String, Tone)> {
         | Item::Import
         | Item::Restart
         | Item::Profile(_)
-        | Item::SaveNow
-        | Item::SaveLast
         | Item::PlaceReset
         | Item::ControlsReset
         | Item::StandardFps => Vec::new(),
@@ -84,7 +82,6 @@ fn icon_of(name: &str) -> Icon {
         "t2.tab.advanced" => Icon::Advanced,
         "look.tab.controls" => Icon::Controls,
         "t2.tab.interface" => Icon::Interface,
-        "t2.tab.saves" => Icon::Saves,
         "t2.tab.music" => Icon::Music,
         _ => Icon::Runner,
     }
@@ -227,7 +224,6 @@ fn menu_view(s: &State) -> MenuView {
                     (
                         Some(
                             Item::Profile(_)
-                            | Item::SaveNow
                             | Item::Export
                             | Item::Import
                             | Item::Restart
@@ -241,7 +237,6 @@ fn menu_view(s: &State) -> MenuView {
                     (Some(Item::Bind(_)), _) => (T2Control::Choice { many: false }, value.clone(), None),
                     // Stepped by left and right: its arrows, unless the environment fixes it.
                     (Some(Item::Offset(_)), _) => (T2Control::Choice { many: !*dim }, value.clone(), None),
-                    (Some(Item::SaveLast), _) => (T2Control::Info, value.clone(), None),
                     // Stepped by left and right like the offsets.
                     (Some(Item::StripOpacity), _) => (T2Control::Choice { many: !*dim }, value.clone(), None),
                     (_, Control::Choice) if segmented.is_some() => (segmented.clone().unwrap_or(T2Control::Info), value.clone(), None),
@@ -326,10 +321,10 @@ fn menu_view(s: &State) -> MenuView {
             Some(Item::Profile(_)) => vec![hint(Key::Confirm, "t2.hint.apply"), back],
             Some(Item::Start(k)) if super::super::extra::STARTS[k].key == "graphics_preset" => vec![hint(Key::Confirm, "t2.hint.apply"), back],
             Some(Item::Start(k)) if super::super::extra::STARTS[k].key == "panel_shown" => vec![hint(Key::Confirm, "t2.hint.show_hide"), back],
-            Some(Item::Export | Item::Import | Item::Restart | Item::SaveNow | Item::PlaceReset | Item::ControlsReset | Item::StandardFps) => {
+            Some(Item::Export | Item::Import | Item::Restart | Item::PlaceReset | Item::ControlsReset | Item::StandardFps) => {
                 vec![hint(Key::Confirm, "t2.hint.confirm"), back]
             }
-            Some(Item::SaveLast) | None => vec![back],
+            None => vec![back],
             // A switch: A, left or right flips it.
             Some(_) if matches!(lines.get(picked_line), Some(T2Line::Row(Row { control: T2Control::Switch(_), .. }))) => {
                 vec![hint(Key::Confirm, "t2.hint.toggle"), back, reset]

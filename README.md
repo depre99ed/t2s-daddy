@@ -5,7 +5,6 @@ Unofficial PC runner, the default runner of T2 Launcher (formerly Leonida Launch
 
 - Menu F10 sur le côté (manette : LB + RB + croix haut) · side F10 menu (pad: LB + RB + D-pad up)
 - Panneau F9 à placer, à dimensionner et à personnaliser (infos, fond, couleurs) · F9 panel you can place, size and customise
-- Sauvegarde au combo LB + RB + croix bas (ou F11) et rappel après 15 min sans sauvegarde · save combo and reminder
 
 ## Nouveautés de la 1.2.3-t2.7 · What's new in 1.2.3-t2.7
 

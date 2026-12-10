@@ -275,8 +275,37 @@ fn warn_ampere_external_unlocker_dlss() {
     );
 }
 
+/// Removes the files of the save assistant that 1.6 shipped in the runner's own `mods` folder
+/// (`ViceHook.dll`, `ViceHook-LICENSE.txt`, `LarpSaveBridge.asi`): an update leaves a folder the
+/// new archive does not contain as it was. Other files there are never touched.
+fn remove_retired_mods() {
+    const RETIRED: [&str; 3] = ["ViceHook.dll", "ViceHook-LICENSE.txt", "LarpSaveBridge.asi"];
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(bin_dir) = exe.parent() else {
+        return;
+    };
+    let mut dirs = vec![bin_dir.join("mods")];
+    if let Some(root) = bin_dir.parent() {
+        dirs.push(root.join("mods"));
+    }
+    for dir in dirs {
+        for name in RETIRED {
+            let path = dir.join(name);
+            if path.is_file() {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => tracing::info!(path = %path.display(), "retired file removed from the mods folder"),
+                    Err(e) => tracing::warn!(path = %path.display(), error = %e, "retired file could not be removed"),
+                }
+            }
+        }
+    }
+}
+
 /// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
 pub fn load_mods() {
+    remove_retired_mods();
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
     }

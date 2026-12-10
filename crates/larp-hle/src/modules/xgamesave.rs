@@ -67,35 +67,6 @@ const MAX_UPDATE: usize = 16 << 20;
 const MANIFEST: &str = "manifest";
 /// Readable part of a container's folder name, at most.
 const READABLE: usize = 100;
-/// The title's blobs the save assist reads (`crate::save_assist`, with
-/// `LARP_SAVE_ASSIST` only): a slot's game data (read: a save loads) and its
-/// header (296 bytes; the save's title, UTF-16LE from 0x24 to 0x124).
-const GAME_DATA: &str = "Save Game Data";
-const GAME_HEADER: &str = "Save Game Header";
-
-/// The save's title in a "Save Game Header" blob: UTF-16LE from 0x24, up to
-/// its NUL or 0x124; empty when the blob is shorter.
-fn header_title(header: &[u8]) -> String {
-    let text = header.get(0x24..header.len().min(0x124)).unwrap_or_default();
-    let units: Vec<u16> = text
-        .chunks_exact(2)
-        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
-        .take_while(|&unit| unit != 0)
-        .collect();
-    String::from_utf16_lossy(&units)
-}
-
-/// The title of the header among a new version's blobs, for the save
-/// assist's event; read before the old version, which a kept blob may be in,
-/// goes.
-fn title_of(blobs: &[(&str, Source<'_>)]) -> String {
-    match blobs.iter().find(|(name, _)| *name == GAME_HEADER) {
-        Some((_, Source::Data(data))) => header_title(data),
-        Some((_, Source::Kept(path))) => std::fs::read(path).map(|data| header_title(&data)).unwrap_or_default(),
-        None => String::new(),
-    }
-}
-
 /// Every save operation, so none sees another's half-made version.
 static SAVES: Mutex<()> = Mutex::new(());
 
@@ -514,14 +485,8 @@ impl Update {
         let display = self.display.as_deref();
         let display = display.or(current.as_ref().map(|v| v.display.as_str()));
         let Some(number) = current.as_ref().map_or(Some(1), |v| v.highest.checked_add(1)) else { return NO_ACCESS };
-        // `LARP_SAVE_ASSIST` only: the save's title for the launcher's event.
-        let title = crate::save_assist::observing().then(|| title_of(&blobs));
         if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
             return io_error(&self.dir, &e);
-        }
-        if let Some(title) = title {
-            // Queues an event and notes the time; never waits on the disk.
-            crate::save_assist::committed(&self.name, number, &title);
         }
         // The old version is garbage now; a crash here leaves it for later.
         if let Some(old) = &current {
@@ -555,24 +520,6 @@ fn a_bad_newer_version_does_not_displace_the_last_complete_save() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(test)]
-#[test]
-fn a_headers_title_is_its_utf16_text_up_to_the_nul() {
-    let mut header = vec![0u8; 296];
-    for (i, unit) in "(Auto) BuckMé".encode_utf16().enumerate() {
-        header[0x24 + 2 * i..0x26 + 2 * i].copy_from_slice(&unit.to_le_bytes());
-    }
-    assert_eq!(header_title(&header), "(Auto) BuckMé");
-    // A title filling its 128 units has no NUL; the blob's end stops it too.
-    header[0x24..0x124].copy_from_slice(&[b'A', 0].repeat(128));
-    assert_eq!(header_title(&header), "A".repeat(128));
-    assert_eq!(header_title(&header[..0x28]), "AA");
-    assert_eq!(header_title(&header[..0x10]), "");
-    let blobs = [("Save Game Data", Source::Data(b"ASAV")), (GAME_HEADER, Source::Data(&header))];
-    assert_eq!(title_of(&blobs), "A".repeat(128));
-    assert_eq!(title_of(&blobs[..1]), "");
-}
-
 /// Deletes a container: renamed away (one step), then removed.
 fn delete(root: &Path, name: &str) -> HRESULT {
     let _saves = saves_lock();
@@ -598,10 +545,6 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
         .map_err(|e| io_error(&c.dir, &e))?
         .ok_or(BLOB_NOT_FOUND)?;
     let names = names.unwrap_or_else(|| version.blobs.clone());
-    if crate::save_assist::observing() && names.iter().any(|n| n == GAME_DATA) {
-        // `LARP_SAVE_ASSIST` only: a slot's game data read, a save loads.
-        crate::save_assist::loaded(&c.name);
-    }
     names
         .into_iter()
         .map(|name| {
@@ -933,8 +876,6 @@ extern "system" fn create_update(
     let Some(c) = get(container) else {
         return E_INVALIDARG;
     };
-    // `LARP_SAVE_ASSIST` only: a slot's save is under way until the update closes.
-    crate::save_assist::update_opened(&c.name);
     put(
         out,
         give(Update {
@@ -946,9 +887,6 @@ extern "system" fn create_update(
     )
 }
 extern "system" fn close_update(_: This, update: *mut Update) {
-    if let Some(u) = get(update) {
-        crate::save_assist::update_closed(&u.name);
-    }
     take(update);
 }
 
@@ -992,12 +930,6 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
     let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    if hr < 0
-        && let Some(update) = get(update)
-    {
-        // `LARP_SAVE_ASSIST` only (nothing otherwise): the launcher hears of it.
-        crate::save_assist::failed(&update.name, hr);
-    }
     xasync::finished(block, (&raw const SUBMIT).cast(), hr)
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {

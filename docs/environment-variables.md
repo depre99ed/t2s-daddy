@@ -140,15 +140,6 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_STRETCH` | `0`, `1` | `0` (off) | `1` stretches the picture to the window instead of keeping its aspect with black letter/pillar-box bars on non-16:9 windows. |
 | `LARP_LOD_HOLD` | `0`/`off`, `1`/`on` | `1` (on) | Keeps the title's world LOD scale where `settings.ini`'s `lod_scale` wants it (build 1.0.2.1). The title's LOD start-up resets it to 1.0 and a subsystem init to 0.0 some time into a run (its per-frame consumer divides by it), so the setting was lost after about a minute. With `lod_scale` set the value is put back whenever the title replaces it; at `default` only an impossible scale (0, negative, NaN) is repaired, to the title's own value (1.0 if none). `0` stops the writes only: the scale in force and the detail distance are still said in the log (`lod: world LOD scale in force ...`, once in 30 s at most). |
 
-### Save assist (off by default; [sauvegardes.md](sauvegardes.md))
-| Variable | Values | Default | Description |
-|---|---|---|---|
-| `LARP_SAVE_ASSIST` | `0`, `1`, `observe` | `0` (off: nothing new runs) | `1`: the save chord (`LB` + `RB` + D-Pad Down held 1 s) and key, the save proposal and toasts, and the save events. `observe`: the events and the log only. |
-| `LARP_SAVE_PROMPT_MIN` | whole minutes | `15` | Minutes without a save of a slot before the proposal shows; `0`: never (the chord alone). |
-| `LARP_SAVE_KEY` | a key name as in `controls.ini`, `none` | `F8` | Keyboard equivalent of the chord. A key larp already uses (`F5`–`F10`; `F8` once the vehicle camera's auto-center hook is in) gives `F11` instead (logged). |
-| `LARP_EVENTS_FILE` | `<file>` | unset (no events) | JSON Lines file the save events are appended to (`session`, `save_prompt`, `save_request`, `save_committed`, `save_failed`). |
-| `LARP_SAVE_DEBUG` | `0`, `1` | `0` | Logs every change of the state read, every proposal and request, at info. |
-
 ### T2's Daddy's menu and panels (the launcher's contract: `outils-dev\contrat-menu.md`)
 | Variable | Values | Default | Description |
 |---|---|---|---|

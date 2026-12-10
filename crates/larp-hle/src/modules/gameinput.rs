@@ -85,8 +85,6 @@ pub fn install_dualsense_triggers() {
 /// connected PlayStation and XInput pads, and stops USB PadHaptics streaming.
 /// Safe to call from any exit path (`lifecycle::end`, `kernel::exit`, crashes).
 pub fn shutdown() {
-    // The save assist's last event (`LARP_SAVE_ASSIST`; nothing without it).
-    crate::save_assist::exiting();
     // The Spotify station: paused, and the app's volume put back (`LARP_SPOTIFY`; nothing without it).
     crate::radio::shutdown();
     #[cfg(windows)]
@@ -422,47 +420,11 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// Both bumpers: what the save assist's chord and the F10 menu's start with.
 const BUMPERS: u32 = LEFT_SHOULDER | RIGHT_SHOULDER;
 
-/// The save assist's chord, by position (SDL's and XInput's pads alike): LB +
-/// RB + d-pad down (L1 + R1 + down on a PlayStation pad), held
-/// [`crate::save_assist::CHORD_HOLD`].
-const SAVE_BUMPERS: u32 = BUMPERS;
-const SAVE_CHORD: u32 = SAVE_BUMPERS | DOWN;
-
 /// Whether `buttons` hold the whole of `chord` (both bumpers and its d-pad direction) and not the
 /// other chord's direction: LB + RB + up and LB + RB + down are never both whole.
 fn chord_whole(buttons: u32, chord: u32) -> bool {
     let other = if chord & UP != 0 { DOWN } else { UP };
     buttons & chord == chord && buttons & other == 0
-}
-
-/// `LARP_SAVE_ASSIST=1` (off by default: then nothing here changes the poll):
-/// the chord and the save key (`crate::save_assist::key`) ask the title to
-/// save. The title is not given the key, nor the chord's buttons from the
-/// moment the chord is whole until they are let go, nor the d-pad's down
-/// while both bumpers are held on a pad (what the chord adds last). The
-/// bumpers held before the chord is whole do reach it (aim, the wheel), as
-/// with the F10 menu's chord ([`menu_chord`]). Nothing is taken while the menu is open.
-fn save_keys(mut pads: [Option<PadState>; PADS], mut keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
-    use crate::save_assist as save;
-    if !save::takes_input() || crate::settings::is_open() {
-        return (pads, keys);
-    }
-    let whole = pads.iter().flatten().any(|p| chord_whole(p.buttons, SAVE_CHORD));
-    let part = pads.iter().flatten().any(|p| p.buttons & SAVE_CHORD != 0);
-    let key = save::key();
-    let key_down = key.is_some_and(|vk| keys.iter().any(|k| k.virtual_key == vk));
-    let hide_chord = save::input(whole, part, key_down, maps_keys());
-    for pad in pads.iter_mut().flatten() {
-        if hide_chord {
-            pad.buttons &= !SAVE_CHORD;
-        } else if pad.buttons & SAVE_BUMPERS == SAVE_BUMPERS {
-            pad.buttons &= !DOWN;
-        }
-    }
-    if let Some(vk) = key {
-        keys.retain(|k| k.virtual_key != vk);
-    }
-    (pads, keys)
 }
 
 /// The F10 menu's chord on a pad, by position (SDL's and XInput's pads alike): LB + RB + d-pad up
@@ -548,10 +510,9 @@ fn the_menu_chord_goes_down_after_its_hold_and_holds_its_buttons_back() {
     // A brush of the three buttons, shorter than the hold, never goes down.
     assert_eq!(chord.step(at(2000), true, true), (true, false));
     assert_eq!(chord.step(at(2300), false, false), (false, false));
-    // The two chords' directions: one whole at a time, never both.
-    assert!(chord_whole(BUMPERS | UP, MENU_CHORD) && !chord_whole(BUMPERS | UP, SAVE_CHORD));
-    assert!(chord_whole(BUMPERS | DOWN, SAVE_CHORD) && !chord_whole(BUMPERS | DOWN, MENU_CHORD));
-    assert!(!chord_whole(BUMPERS | UP | DOWN, MENU_CHORD) && !chord_whole(BUMPERS | UP | DOWN, SAVE_CHORD));
+    // Up and down together make no chord.
+    assert!(chord_whole(BUMPERS | UP, MENU_CHORD) && !chord_whole(BUMPERS | DOWN, MENU_CHORD));
+    assert!(!chord_whole(BUMPERS | UP | DOWN, MENU_CHORD));
     // View + Menu, the chord before, is no chord now.
     assert!(!chord_whole(VIEW | MENU, MENU_CHORD) && !chord_whole(LEFT_SHOULDER | RIGHT_SHOULDER | VIEW, MENU_CHORD));
 }
@@ -623,10 +584,8 @@ static PULSING: AtomicBool = AtomicBool::new(false);
 /// A pulse's levels: a quarter of each motor's.
 const PULSE_LEVELS: u64 = RUMBLE_SET | 0x4000 << 16 | 0x4000;
 
-/// The save assist's acknowledgement (`crate::save_assist`): the title's pads
-/// shake lightly for `length`, then get the title's own levels back. Only the
-/// save assist calls it; without a call the rumble thread sets what the title
-/// asks, as always.
+/// A light pulse: the title's pads shake lightly for `length`, then get the
+/// title's own levels back.
 pub(crate) fn pulse(length: Duration) {
     let length = u64::try_from(length.as_micros()).unwrap_or(u64::MAX);
     PULSE_UNTIL.store(now().saturating_add(length), Ordering::Relaxed);
@@ -1113,7 +1072,6 @@ impl Hub {
         let keys = radio_keys(keys);
         radio_probe(&pads, &keys);
         crate::radio::tick();
-        let (pads, keys) = save_keys(pads, keys);
         let (pads, chord) = menu_chord(pads);
         let pads = radio_station_keys(pads);
         // Neutralise mapped mouse buttons as well as host keys/pads while

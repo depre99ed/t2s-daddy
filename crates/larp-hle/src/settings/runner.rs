@@ -17,7 +17,6 @@ pub(super) enum Category {
     Image,
     Performance,
     Stability,
-    Saves,
     Advanced,
 }
 
@@ -218,47 +217,6 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
             "Stops graphics memory from creeping up over a long session (+0.8 GB per 15 min without, flat with). Measured on AMD under Linux only.",
         ),
         values: &[("", "Par défaut (oui, 256)", "Default (yes, 256)"), ("0", "Non", "No")],
-    },
-    RunnerOption {
-        key: "LARP_SAVE_ASSIST",
-        category: Category::Saves,
-        experimental: false,
-        name: ("Assistant de sauvegarde", "Save assistant"),
-        about: (
-            "Un combo manette (LB + RB + croix bas, 1 s) ou une touche demande une sauvegarde au jeu, qui t'en propose une si tu n'en as pas fait depuis un moment.",
-            "A controller chord (LB + RB + D-pad down, 1 s) or a key asks the game to save, and it offers one if you haven't saved in a while.",
-        ),
-        values: &[("", "Par défaut (non)", "Default (no)"), ("1", "Activé", "On"), ("observe", "Observer seulement", "Observe only")],
-    },
-    RunnerOption {
-        key: "LARP_SAVE_PROMPT_MIN",
-        category: Category::Saves,
-        experimental: false,
-        name: ("Proposition de sauvegarde", "Save proposal"),
-        about: (
-            "Minutes sans sauvegarde avant que le jeu en propose une. Sans effet si l'assistant est désactivé.",
-            "Minutes without a save before the game offers one. No effect if the assistant is off.",
-        ),
-        values: &[
-            ("", "Par défaut (15 min)", "Default (15 min)"),
-            ("0", "Jamais", "Never"),
-            ("5", "5 min", "5 min"),
-            ("10", "10 min", "10 min"),
-            ("20", "20 min", "20 min"),
-            ("30", "30 min", "30 min"),
-            ("60", "60 min", "60 min"),
-        ],
-    },
-    RunnerOption {
-        key: "LARP_SAVE_KEY",
-        category: Category::Saves,
-        experimental: false,
-        name: ("Touche de sauvegarde", "Save key"),
-        about: (
-            "Équivalent clavier du combo manette. F5 à F10 sont déjà pris par le jeu : le runner retombe alors sur F11.",
-            "Keyboard equivalent of the controller chord. F5 to F10 are already used by the game: the runner then falls back to F11.",
-        ),
-        values: &[("", "Par défaut (F11)", "Default (F11)"), ("F12", "F12", "F12"), ("none", "Aucune", "None")],
     },
     RunnerOption {
         key: "LARP_CARD_TIMES",

@@ -332,27 +332,6 @@ pub fn is_radial_wheel_active() -> bool {
     false
 }
 
-/// For the save assist (`crate::save_assist`), whatever the look hook: whether
-/// build 1.0.2.1's title, mapped at `base`, is paused or shows a front-end menu
-/// (the flags [`is_radial_wheel_active`] reads), and whether it has a local
-/// player (none on its start screen and while a game loads). Plain bytes of
-/// its `.data`; nothing is followed through a pointer.
-///
-/// # Safety
-/// `base` is the mapped image of build 1.0.2.1.
-pub(crate) unsafe fn paused_and_player_at(base: usize) -> (bool, bool) {
-    // SAFETY: the caller's; the RVAs lie in that build's `.data`, which stays
-    // mapped for the process's life.
-    unsafe {
-        let paused = ((base + UI_FRONTEND_ACTIVE) as *const u8).read_volatile() != 0
-            || ((base + USER_PAUSE) as *const u8).read_volatile() != 0
-            || ((base + MENU_PAUSE) as *const u8).read_volatile() != 0
-            || ((base + SYS_PAUSE) as *const u8).read_volatile() != 0;
-        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned() != 0;
-        (paused, player)
-    }
-}
-
 /// Places the look hook when `LARP_MOUSE_CAMERA=direct` and the image is
 /// build 1.0.2.1 (its hook's prologue matches).
 ///

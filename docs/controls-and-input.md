@@ -37,7 +37,6 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 | **Pause / Map** | `Esc` / `P` / `M` | Menu / Start |
 | **T2's Daddy Settings Menu** (opens and closes) | **`F10`** | `LB` + `RB` + D-Pad Up held 0.4 s (`L1` + `R1` + Up) |
 | **T2's Daddy Performance Strip** | **`F9`** | — |
-| **Ask the game to save** (only with `LARP_SAVE_ASSIST=1`, [sauvegardes.md](sauvegardes.md)) | `LARP_SAVE_KEY`: **`F8`**, or **`F11`** when F8 is taken | `LB` + `RB` + D-Pad Down held 1 s (`L1` + `R1` + Down) |
 | **Borderless Window Toggle** | **`Alt + Enter`** | — |
 
 ### The mouse in the `F10` menu

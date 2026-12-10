@@ -1,8 +1,7 @@
 //! Pictures the layer draws over the frame it presents, all in T2's Daddy's look ([`t2`]): the
 //! settings menu (`larp_hle::settings`) against the right edge, the performance strip ([`perf`])
 //! where [`panels`] places it (the top left corner by default), the pipelines' progress
-//! (`crate::pipeline`) in the middle of the top, and the save assist's notices
-//! (`larp_hle::save_assist`) a little below it, each shown and hidden on its own.
+//! (`crate::pipeline`) in the middle of the top, each shown and hidden on its own.
 //! Drawn on the host side, at the output size, after the title's frame is
 //! copied into the swap chain's buffer.
 //!

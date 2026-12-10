@@ -2,7 +2,7 @@
 //! value and its values, what a press does to it, and what the row picked says. It is shown in
 //! T2's Daddy's look ([`t2view`]): a panel on the right (`larp_gpu::overlay::t2::menu`), the tabs
 //! down a column at its left, with the runner's additions: one-click profiles
-//! (`super::profiles`), the saves (`crate::save_assist`), the runner's options
+//! (`super::profiles`), the runner's options
 //! (`super::runner`) and the keys of the mouse and keyboard (`controls.ini`, through `mouse`).
 //! The rows, their values and what changing them does are the menu's (`super::menu`).
 
@@ -58,7 +58,7 @@ pub(super) struct Search {
 
 /// The quick filters under the search's field (a pad has no letters to type): the message of the
 /// word each one looks for.
-const CHIPS: [&str; 8] = [
+const CHIPS: [&str; 7] = [
     "t2.search.chip.fps",
     "t2.search.chip.dlss",
     "t2.search.chip.shadows",
@@ -66,7 +66,6 @@ const CHIPS: [&str; 8] = [
     "t2.search.chip.display",
     "t2.search.chip.pad",
     "t2.search.chip.music",
-    "t2.search.chip.saves",
 ];
 
 /// How many rows the search shows at most (the best found).
@@ -97,10 +96,6 @@ pub(super) enum Item {
     KeyboardDriving,
     /// One of the launcher's profiles (`super::profiles`), applied in one press.
     Profile(usize),
-    /// Asks the title to save once the menu is closed (`crate::save_assist`).
-    SaveNow,
-    /// The time since the last save seen.
-    SaveLast,
     /// One of the runner's options (`super::runner::OPTIONS`), for the next launch.
     Runner(usize),
     /// The performance panel's offset from its anchor, across or down (`super::position`).
@@ -232,10 +227,6 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         ],
     ),
     (
-        "t2.tab.saves",
-        &[("t2.section.now", &["*save_now", "*save_last"]), ("t2.section.saves", &["@cat:saves"])],
-    ),
-    (
         TAB_MUSIC,
         &[
             (
@@ -298,8 +289,6 @@ struct Placing<'a> {
     runner_placed: Vec<bool>,
     /// The launcher's file is there: the runner's options are.
     runner: bool,
-    /// The saves' rows are there (the assist observes, or the runner is).
-    saves: bool,
     profiles: usize,
 }
 
@@ -309,8 +298,6 @@ impl Placing<'_> {
         let one = |item: Item| vec![item];
         match k {
             "*profiles" => (0..self.profiles).map(Item::Profile).collect(),
-            "*save_now" if self.saves => one(Item::SaveNow),
-            "*save_last" if self.saves => one(Item::SaveLast),
             "*see" => one(Item::See),
             "*text" => one(Item::Text),
             "*heap" => one(Item::Heap),
@@ -374,7 +361,6 @@ impl Placing<'_> {
                 let c = match c {
                     "performance" => Category::Performance,
                     "stability" => Category::Stability,
-                    "saves" => Category::Saves,
                     _ => return false,
                 };
                 o.category == c
@@ -398,18 +384,16 @@ impl Placing<'_> {
 /// The tabs with the options there are, every option in one of them.
 fn tabs(s: &State) -> Vec<Tab> {
     let profiles = super::profiles::with(|list| list.len());
-    tabs_with(s, super::runner::available(), crate::save_assist::observing(), profiles)
+    tabs_with(s, super::runner::available(), profiles)
 }
 
-/// [`tabs`] given whether the launcher's file is there, whether the save assist observes, and how
-/// many profiles there are.
-fn tabs_with(s: &State, runner: bool, observing: bool, profiles: usize) -> Vec<Tab> {
+/// [`tabs`] given whether the launcher's file is there and how many profiles there are.
+fn tabs_with(s: &State, runner: bool, profiles: usize) -> Vec<Tab> {
     let mut at = Placing {
         s,
         placed: vec![false; s.opts.len()],
         runner_placed: vec![false; super::runner::OPTIONS.len()],
         runner,
-        saves: observing || runner,
         profiles,
     };
     let mut tabs: Vec<Tab> = LAYOUT
@@ -474,7 +458,6 @@ fn other_names(s: &State, item: Item) -> String {
         Item::Import => "import share settings".to_owned(),
         Item::Restart => "restart".to_owned(),
         Item::Profile(_) => "profile preset".to_owned(),
-        Item::SaveNow | Item::SaveLast => "save".to_owned(),
         Item::Offset(_) | Item::PlaceReset | Item::StripItem(_) | Item::StripColour(_) | Item::StripOpacity => "overlay f9 strip panel".to_owned(),
         Item::MouseKeyboard | Item::ControlsProfile | Item::ControlsReset | Item::StandardFps | Item::KeyboardDriving => "keyboard mouse controls keys".to_owned(),
     }
@@ -768,7 +751,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Export | Item::Import | Item::Profile(_) | Item::SaveNow | Item::SaveLast => {}
+        Item::Restart | Item::Export | Item::Import | Item::Profile(_) => {}
         Item::StripColour(c) => {
             let choices = c.choices();
             strip::set_colour(s, c, choices[to.min(choices.len() - 1)]);
@@ -1165,18 +1148,6 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     s.menu.note = Some(super::profiles::apply(s, i));
                 }
             }
-            Some(Item::SaveNow) => {
-                if act & CONFIRM != 0 {
-                    if crate::save_assist::takes_input() {
-                        // Asked once the menu is closed and the title runs again.
-                        crate::save_assist::request_after_menu();
-                        menu::close(s);
-                    } else {
-                        s.menu.note = Some(t("t2.save.now.off").to_owned());
-                    }
-                }
-            }
-            Some(Item::SaveLast) => {}
             Some(&Item::Runner(i)) => {
                 let n = super::runner::OPTIONS[i].values.len();
                 let now = super::runner::wanted(i).unwrap_or(0);
@@ -1288,7 +1259,6 @@ pub(super) fn press_act(item: Item, button: super::pointer::Button) -> u32 {
         Item::Export
         | Item::Import
         | Item::Restart
-        | Item::SaveNow
         | Item::PlaceReset
         | Item::ControlsReset
         | Item::StandardFps
@@ -1301,7 +1271,6 @@ pub(super) fn press_act(item: Item, button: super::pointer::Button) -> u32 {
             Button::Left => CONFIRM,
             Button::Right => 0,
         },
-        Item::SaveLast => 0,
         _ => match button {
             Button::Left => RIGHT,
             Button::Right => LEFT,
@@ -1555,11 +1524,6 @@ fn help_of(s: &State, item: Option<&Item>) -> (String, String, Vec<(String, bool
             let (name, about) = super::profiles::with(|list| list.get(i).map(|p| (p.label(), p.about())).unwrap_or_default());
             (name, about, Vec::new(), lines)
         }
-        Some(Item::SaveNow) => {
-            let notes = if crate::save_assist::takes_input() { Vec::new() } else { vec![t("t2.save.now.off").to_owned()] };
-            (t("t2.save.now.label").to_owned(), t("t2.save.now.about").to_owned(), Vec::new(), notes)
-        }
-        Some(Item::SaveLast) => (t("t2.save.last.label").to_owned(), t("t2.save.last.about").to_owned(), Vec::new(), Vec::new()),
         Some(&Item::Runner(i)) => {
             let o = &super::runner::OPTIONS[i];
             let wanted = super::runner::wanted(i);
@@ -1829,18 +1793,6 @@ fn view(s: &State) -> View {
                     });
                     let value = t(if on { "t2.profile.active" } else { "t2.profile.apply" }).to_owned();
                     Line::Row { label: name, values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
-                }
-                Item::SaveNow => Line::Row {
-                    label: t("t2.save.now.label").to_owned(),
-                    value: t("t2.save.now.value").to_owned(),
-                    values: vec![t("t2.save.now.value").to_owned()],
-                    control: Control::Choice,
-                    dim: !crate::save_assist::takes_input(),
-                    pending: false,
-                },
-                Item::SaveLast => {
-                    let value = last_save_text();
-                    Line::Row { label: t("t2.save.last.label").to_owned(), values: vec![value.clone()], value, control: Control::Choice, dim: false, pending: false }
                 }
                 Item::Runner(i) => {
                     let o = &super::runner::OPTIONS[i];
@@ -2180,16 +2132,6 @@ pub(super) fn sync_preview(s: &State) {
     larp_gpu::overlay::perf::preview(wanted);
 }
 
-/// The time since the last save the save assist saw, as the saves' row says it.
-fn last_save_text() -> String {
-    match crate::save_assist::last_save_ago() {
-        None => t("t2.save.last.unknown").to_owned(),
-        Some(None) => t("t2.save.last.none").to_owned(),
-        Some(Some(ago)) if ago.as_secs() < 60 => t("t2.save.last.now").to_owned(),
-        Some(Some(ago)) => larp_core::i18n::format("t2.save.last.ago", &[&(ago.as_secs() / 60)]),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2219,15 +2161,15 @@ mod tests {
         }
     }
 
-    /// The seven tabs and their sections, in order, as the player sees them.
+    /// The six tabs and their sections, in order, as the player sees them.
     #[test]
-    fn the_menu_has_seven_tabs_with_their_sections() {
+    fn the_menu_has_six_tabs_with_their_sections() {
         let s = full_state();
-        let all = tabs_with(&s, true, true, 3);
+        let all = tabs_with(&s, true, 3);
         let names: Vec<_> = all.iter().map(|t| t.name).collect();
         assert_eq!(
             names,
-            ["t2.tab.graphics", "t2.tab.advanced", "look.tab.controls", "t2.tab.interface", "t2.tab.saves", "t2.tab.music", "t2.tab.runner"]
+            ["t2.tab.graphics", "t2.tab.advanced", "look.tab.controls", "t2.tab.interface", "t2.tab.music", "t2.tab.runner"]
         );
         let sections = |n: usize| -> Vec<&str> { all[n].sections.iter().map(|s| s.title).collect() };
         assert_eq!(
@@ -2257,9 +2199,8 @@ mod tests {
                 "look.section.menu"
             ]
         );
-        assert_eq!(sections(4), ["t2.section.now", "t2.section.saves"]);
-        assert_eq!(sections(5), ["t2.section.music_source", "t2.section.music_spotify", "t2.section.music_folder", "t2.section.music_keys"]);
-        assert_eq!(sections(6), ["t2.section.perf_memory", "t2.section.advanced"]);
+        assert_eq!(sections(4), ["t2.section.music_source", "t2.section.music_spotify", "t2.section.music_folder", "t2.section.music_keys"]);
+        assert_eq!(sections(5), ["t2.section.perf_memory", "t2.section.advanced"]);
     }
 
     /// Every option, every row of the menu's own and every runner option is in exactly one row of
@@ -2268,7 +2209,7 @@ mod tests {
     fn every_option_is_in_one_row_of_one_tab() {
         use super::super::{extra, runner};
         let s = full_state();
-        let all = tabs_with(&s, true, true, 3);
+        let all = tabs_with(&s, true, 3);
         let items: Vec<Item> = all.iter().flat_map(rows).collect();
         for (i, item) in items.iter().enumerate() {
             assert!(!items[..i].contains(item), "{item:?} is shown twice");
@@ -2288,8 +2229,6 @@ mod tests {
             Item::Import,
             Item::Restart,
             Item::KeyboardDriving,
-            Item::SaveNow,
-            Item::SaveLast,
             Item::Offset(Axis::X),
             Item::Offset(Axis::Y),
             Item::PlaceReset,
@@ -2312,20 +2251,19 @@ mod tests {
     #[test]
     fn without_the_runner_only_its_rows_go() {
         let s = full_state();
-        let all = tabs_with(&s, false, false, 0);
+        let all = tabs_with(&s, false, 0);
         let items: Vec<Item> = all.iter().flat_map(rows).collect();
-        assert!(items.iter().all(|i| !matches!(i, Item::Runner(_) | Item::Profile(_) | Item::SaveNow | Item::SaveLast)));
+        assert!(items.iter().all(|i| !matches!(i, Item::Runner(_) | Item::Profile(_))));
         assert!((0..s.opts.len()).all(|o| items.contains(&Item::Opt(o))));
-        assert!(all.iter().all(|t| t.name != "t2.tab.saves"));
     }
 
     /// The runner's options go where the player looks for them: the model and the sharpening with
-    /// DLSS, the neural rendering last of the picture, the radio on its own, the saves in theirs.
+    /// DLSS, the neural rendering last of the picture, the radio on its own.
     #[test]
     fn the_runner_options_sit_by_what_they_do() {
         use super::super::runner::OPTIONS;
         let s = full_state();
-        let all = tabs_with(&s, true, true, 1);
+        let all = tabs_with(&s, true, 1);
         let section_of = |key: &str| -> (&str, &str) {
             let i = OPTIONS.iter().position(|o| o.key == key).expect(key);
             all.iter()
@@ -2360,7 +2298,6 @@ mod tests {
         assert_eq!(section_of("LARP_PIPELINE_PROGRESS"), ("t2.tab.interface", "look.section.indicators"));
         assert_eq!(section_of("LARP_RECORD_PRIORITY"), ("t2.tab.runner", "t2.section.perf_memory"));
         assert_eq!(section_of("LARP_ALLOCATOR_LIFE"), ("t2.tab.runner", "t2.section.perf_memory"));
-        assert_eq!(section_of("LARP_SAVE_KEY"), ("t2.tab.saves", "t2.section.saves"));
         assert_eq!(section_of("LARP_CARD_TIMES"), ("t2.tab.runner", "t2.section.advanced"));
     }
 
@@ -2451,7 +2388,6 @@ mod tests {
             Item::Export,
             Item::Import,
             Item::Restart,
-            Item::SaveNow,
             Item::PlaceReset,
             Item::ControlsReset,
             Item::StandardFps,
@@ -2462,7 +2398,6 @@ mod tests {
             assert_eq!(press_act(item, Left), CONFIRM, "{item:?}");
             assert_eq!(press_act(item, Right), CONFIRM, "{item:?}");
         }
-        assert_eq!(press_act(Item::SaveLast, Left), 0, "a figure shown does nothing");
     }
 
     /// The mouse's steps on a state: a tab opens (its first row is kept as it was), a row is
