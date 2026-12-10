@@ -6773,8 +6773,23 @@ fn late_line(frames: f64) {
     if !late() {
         return;
     }
+    // Called every second but logged at `info`: counts pile up and one line per window
+    // of five seconds comes out (averaged over the frames of the whole window), so the
+    // journal gets 12 such lines a minute at most.
+    static WINDOW: Mutex<Option<(std::time::Instant, f64)>> = Mutex::new(None);
+    let frames = {
+        let mut window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+        let (since, seen) = window.get_or_insert((std::time::Instant::now(), 0.0));
+        *seen += frames;
+        if since.elapsed() < std::time::Duration::from_secs(5) {
+            return;
+        }
+        let total = seen.max(1.0);
+        *window = Some((std::time::Instant::now(), 0.0));
+        total
+    };
     let s: Vec<f64> = LATE_STATS.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
-    tracing::debug!(
+    tracing::info!(
         "submissions sent ahead per frame: {:.1} in {:.1} settles, {:.1} ms waiting for the card in them; \
          settled for: a synchronous submission or present {:.1}, a wait for a memory value {:.1}, \
          title memory changed under shader writes {:.1}, title memory read {:.1} (by a buffer copy {:.1}, a fill of upload memory {:.1}, \
@@ -6814,7 +6829,7 @@ fn late_line(frames: f64) {
     }
     {
         let w: Vec<f64> = LATE_WAITED.iter().map(|w| w.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames).collect();
-        tracing::debug!(
+        tracing::info!(
             "of the waiting for the card in settles, per frame, by what settled: a synchronous submission or present {:.1} ms, \
              a wait for a memory value {:.1}, title memory changed under shader writes {:.1}, \
              title memory read {:.1}, a step of ours {:.1}, lists in the air {:.1}, a blocking fence wait {:.1}",
@@ -14182,7 +14197,7 @@ impl Meter {
                 let merge: [f64; 4] = std::array::from_fn(|i| {
                     crate::shadow::MERGE_SETTLES[i].swap(0, Ordering::Relaxed) as f64 / line_frames
                 });
-                tracing::debug!(
+                tracing::info!(
                     "small title buffers' copies (under the least size of a copy in the card's memory) alive: {} in the \
                      PC's memory; per frame: {:.0} asked for in the card's memory, {:.0} in the PC's memory only; \
                      settles asked by the merge of title bytes under flights' writes, per frame, by why: not \
