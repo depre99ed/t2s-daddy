@@ -162,7 +162,33 @@ fn asked_upscaler() -> u32 {
 }
 
 fn asked_for() -> u64 {
-    u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
+    u64::from(asked_scale().to_bits()) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
+}
+
+/// The scale asked for, as the console can take it: the title asserts on a
+/// Series S rendering at the output's size (Native / DLAA), so there a
+/// native scale is answered as Quality (0.667). Ported from skuza-oss/vodka
+/// (GPL-3.0).
+fn asked_scale() -> f32 {
+    let scale = f32::from_bits(ASKED_SCALE.load(Relaxed));
+    let series_s = crate::console::current() == crate::console::Console::SeriesS;
+    let answered = scale_for_console(scale, series_s);
+    if answered != scale {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!("upscaler: Native / DLAA is not supported on Series S; Quality (0.667) is used instead");
+        }
+    }
+    answered
+}
+
+/// A render-to-output ratio at or above this is native (DLAA): as
+/// [`perf_quality`] tells it.
+const NATIVE: f32 = 0.98;
+
+/// `scale` as the console takes it: native (DLAA) becomes Quality on a Series S.
+fn scale_for_console(scale: f32, series_s: bool) -> f32 {
+    if series_s && scale >= NATIVE { 2.0 / 3.0 } else { scale }
 }
 
 /// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
@@ -1817,6 +1843,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_scale_becomes_quality_on_series_s_only() {
+        use super::scale_for_console;
+        assert_eq!(scale_for_console(1.0, true), 2.0 / 3.0);
+        assert_eq!(scale_for_console(1.0, false), 1.0);
+        assert_eq!(scale_for_console(0.77, true), 0.77);
+        assert_eq!(scale_for_console(0.5, true), 0.5);
+    }
+
     use super::{History, parse_negate_jitter};
 
     const NGX_SUCCESS: u32 = 1;
