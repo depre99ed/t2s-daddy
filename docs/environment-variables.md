@@ -70,6 +70,20 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_SKIP_INTRO` | `0`, `1` | `0` | Skips the intro movie at start (the 3840x2160, 450-frame first movie), straight to the menu. No later movie is skipped. |
 | `LARP_SKIP_BINK` | `0`, `1`, `all` | `0` | Skips Bink movies: `1` those that play once (logos, intros), `all` the looping ones too (menu backgrounds, which then stay dark). Movies looked up by `GetProcAddress` are not wrapped. |
 | `LARP_EXPOSURE` | `-2.0` .. `+2.0` | `0.0` | Live brightness offset in EV (also adjustable live in the `F10` menu). |
+| `LARP_COLOR_GRADE` | `off`, `vivid`, `natural`, `cinema`, `custom` (or 0..4) | `off` | Colour grade over the game's own, live (`settings.ini` key `color_grade`, `F10` > Graphics > Colour grade). `vivid` (Vif), `natural` (Naturel+), `cinema` (Cinéma); `custom` uses the sliders below, and moving any slider makes the grade custom. Applied where the base plane is drawn to the window (the interface plane some layouts hand over separately is not graded; with a single plane the interface is graded too; the layer's own `F9`/`F10` panels never are). SDR only: ignored under HDR. Off costs nothing. |
+| `LARP_COLOR_GRADE_MIX` | `0` .. `100` | `100` | Intensity of the grade, percent (`grade_mix`). |
+| `LARP_COLOR_GRADE_EXPOSURE` | `-1.0` .. `+1.0` | `0` | Grade exposure in EV (`grade_exposure`). |
+| `LARP_COLOR_GRADE_CONTRAST` | `-30` .. `30` | `0` | Contrast, % (`grade_contrast`). |
+| `LARP_COLOR_GRADE_SATURATION` | `-30` .. `30` | `0` | Saturation, % (`grade_saturation`). |
+| `LARP_COLOR_GRADE_VIBRANCE` | `-30` .. `30` | `0` | Vibrance, % (`grade_vibrance`): favours dull colours, spares skin tones. |
+| `LARP_COLOR_GRADE_BLUES` | `-30` .. `30` | `0` | Blues and cyans, % (`grade_blues`): colour and a little light in sea and sky. |
+| `LARP_COLOR_GRADE_TEMPERATURE` | `-30` .. `30` | `0` | Temperature, cooler to warmer (`grade_temperature`). |
+| `LARP_COLOR_GRADE_TINT` | `-30` .. `30` | `0` | Tint, green to magenta (`grade_tint`). |
+| `LARP_COLOR_GRADE_SHADOWS` | `-30` .. `30` | `0` | Shadows lift (`grade_shadows`). |
+| `LARP_COLOR_GRADE_MIDTONES` | `-30` .. `30` | `0` | Mid-tones gamma (`grade_midtones`). |
+| `LARP_COLOR_GRADE_HIGHLIGHTS` | `-30` .. `30` | `0` | Highlights gain (`grade_highlights`). |
+| `LARP_COLOR_GRADE_SHADOW_TONE` | `-30` .. `30` | `0` | Shadow tint, cool/teal to warm (`grade_shadow_tone`). |
+| `LARP_COLOR_GRADE_HIGHLIGHT_TONE` | `-30` .. `30` | `0` | Highlight tint, cool to warm (`grade_highlight_tone`). |
 | `LARP_HDR` | `0`, `1` | `0` | Enables native HDR10 (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`) when Windows HDR is on. |
 | `LARP_HDR_MAX_NITS` | `200..10000` | EDID | Overrides display peak luminance reported to the title in HDR10 mode. |
 | `LARP_HDR_PAPER_WHITE` | `80..500` | `150` | SDR HUD / UI brightness in nits when `LARP_HDR=1`. |

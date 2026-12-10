@@ -729,6 +729,12 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         was,
         opt.text(to)
     );
+    // The colour grade's options follow one another: a preset fills the sliders, a slider makes it custom.
+    if matches!(def.target, larp_game::settings::Target::Grade(_)) && super::grade_sync(&mut s.opts, &mut s.file) {
+        if let Err(e) = save(&s.path, &s.file.text()) {
+            tracing::warn!("settings: the colour grade's values not written to {} ({e})", s.path.display());
+        }
+    }
 }
 
 pub(super) fn setting_label(def: &larp_game::settings::Setting) -> &str {

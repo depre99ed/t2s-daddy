@@ -32,13 +32,29 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
-const SOURCE: &str = r#"
+/// The plane shader's head, its colour grade's constants after its own three
+/// (`crate::grade`, in the order `grade::constants` gives them).
+const HEAD: &str = r#"
 Texture2D<float4> plane : register(t0);
 SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
     float exposure_mul;
     float paper_white_nits;
     uint flags;
+    float g_exposure;
+    float g_mix;
+    float g_wb_r;
+    float g_wb_g;
+    float g_wb_b;
+    float g_contrast;
+    float g_saturation;
+    float g_vibrance;
+    float g_lift;
+    float g_gamma;
+    float g_gain;
+    float g_shadow_tone;
+    float g_highlight_tone;
+    float g_blues;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -61,6 +77,9 @@ float3 linear_to_pq(float3 nits) {
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
+"#;
+
+const BODY: &str = r#"
 float4 texel(Corner c) : SV_Target {
     float4 col = plane.Sample(stretch, c.uv);
     // flags & 2: SDR UI plane over HDR10 PQ back buffer
@@ -74,6 +93,10 @@ float4 texel(Corner c) : SV_Target {
         col.rgb = linear_to_pq(lin2020 * paper_white_nits);
         return col;
     }
+    // flags & 4: the colour grade (SDR only, base plane only)
+    if ((flags & 4u) != 0u) {
+        col.rgb = grade(col.rgb);
+    }
     if (exposure_mul != 1.0) {
         if ((flags & 1u) != 0u) {
             col.rgb = linear_to_pq(pq_to_linear(col.rgb) * exposure_mul);
@@ -85,6 +108,18 @@ float4 texel(Corner c) : SV_Target {
     return col;
 }
 "#;
+
+/// The shader's source: head, the grade's function, body.
+fn source() -> &'static str {
+    static SOURCE: OnceLock<String> = OnceLock::new();
+    SOURCE.get_or_init(|| format!("{HEAD}{}{BODY}", crate::grade::HLSL))
+}
+
+/// Whether the base plane has to be drawn by the shader rather than copied:
+/// an exposure offset or a colour grade is on.
+pub(crate) fn grading_active() -> bool {
+    exposure_active() || crate::grade::active()
+}
 
 /// Live exposure offset in EV (`LARP_EXPOSURE`, -2.0 to +2.0, 0.0 = off), stored as f32 bits.
 static EXPOSURE_EV: AtomicU32 = AtomicU32::new(0);
@@ -175,7 +210,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 3,
+                        Num32BitValues: 3 + crate::grade::CONSTANTS as u32,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -247,8 +282,8 @@ impl Pass {
 
     fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-        let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"))?;
+        let vs = crate::host::compile(source(), s!("corner"), s!("vs_5_1"))?;
+        let ps = crate::host::compile(source(), s!("texel"), s!("ps_5_1"))?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
@@ -375,14 +410,21 @@ pub(crate) fn record(
         let hdr = crate::hdr::hdr_active();
         let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
         let paper_white = crate::hdr::paper_white();
+        let graded = !blend && !hdr && crate::grade::active();
         let flags: u32 = if hdr && blend {
             2
         } else if hdr {
             1
+        } else if graded {
+            4
         } else {
             0
         };
-        let constants = [exposure_mul.to_bits(), paper_white.to_bits(), flags];
+        let mut constants = [0u32; 3 + crate::grade::CONSTANTS];
+        constants[..3].copy_from_slice(&[exposure_mul.to_bits(), paper_white.to_bits(), flags]);
+        if graded {
+            constants[3..].copy_from_slice(&crate::grade::constants());
+        }
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         let window_viewport = aspect_viewport(size);
         let mut vp = window_viewport.unwrap_or(D3D12_VIEWPORT {

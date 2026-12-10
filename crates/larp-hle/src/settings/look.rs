@@ -179,6 +179,25 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 ],
             ),
             ("t2.section.brightness", &["gamma", "exposure"]),
+            (
+                "t2.section.grade",
+                &[
+                    "color_grade",
+                    "grade_mix",
+                    "grade_exposure",
+                    "grade_contrast",
+                    "grade_saturation",
+                    "grade_vibrance",
+                    "grade_blues",
+                    "grade_temperature",
+                    "grade_tint",
+                    "grade_shadows",
+                    "grade_midtones",
+                    "grade_highlights",
+                    "grade_shadow_tone",
+                    "grade_highlight_tone",
+                ],
+            ),
             ("t2.section.dlss5", &["@LARP_DLSS_NR*"]),
         ],
     ),
@@ -2220,6 +2239,7 @@ mod tests {
                 "look.section.generation",
                 "t2.section.quality",
                 "t2.section.brightness",
+                "t2.section.grade",
                 "t2.section.dlss5"
             ]
         );

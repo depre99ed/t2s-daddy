@@ -41,6 +41,9 @@ pub enum Target {
     Sharpening,
     /// Live exposure brightness offset in EV (`larp_gpu::planes`): -2.0 to +2.0.
     Exposure,
+    /// One option of the colour grade (`larp_gpu::grade`): 0 the preset (off,
+    /// natural, cinema, custom), 1 to 13 its sliders.
+    Grade(u8),
     HudPlacement,
     HudScale,
     /// The pictures frame generation makes to each of the title's frames
@@ -80,6 +83,9 @@ impl Target {
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
+            Target::Grade(0) => Some("off"),
+            Target::Grade(12) => Some("100%"),
+            Target::Grade(_) => Some("0"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
@@ -105,6 +111,7 @@ impl Target {
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
+            | Target::Grade(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -236,6 +243,14 @@ const fn untested(
 /// presentation decides on this host (adapter and output, the other
 /// resolutions, refresh rate, the window, triple buffering) and the HDR
 /// fields (the layer's swap chain is not an HDR one).
+/// The colour grade's sliders, in percent (a unit of its own for temperature and tint).
+const GRADE_STEPS: &[Choice] = &[c("-30", -30.0), c("-29", -29.0), c("-28", -28.0), c("-27", -27.0), c("-26", -26.0), c("-25", -25.0), c("-24", -24.0), c("-23", -23.0), c("-22", -22.0), c("-21", -21.0), c("-20", -20.0), c("-19", -19.0), c("-18", -18.0), c("-17", -17.0), c("-16", -16.0), c("-15", -15.0), c("-14", -14.0), c("-13", -13.0), c("-12", -12.0), c("-11", -11.0), c("-10", -10.0), c("-9", -9.0), c("-8", -8.0), c("-7", -7.0), c("-6", -6.0), c("-5", -5.0), c("-4", -4.0), c("-3", -3.0), c("-2", -2.0), c("-1", -1.0), c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("5", 5.0), c("6", 6.0), c("7", 7.0), c("8", 8.0), c("9", 9.0), c("10", 10.0), c("11", 11.0), c("12", 12.0), c("13", 13.0), c("14", 14.0), c("15", 15.0), c("16", 16.0), c("17", 17.0), c("18", 18.0), c("19", 19.0), c("20", 20.0), c("21", 21.0), c("22", 22.0), c("23", 23.0), c("24", 24.0), c("25", 25.0), c("26", 26.0), c("27", 27.0), c("28", 28.0), c("29", 29.0), c("30", 30.0)];
+/// The colour grade's exposure, in EV.
+const GRADE_EV: &[Choice] = &[c("-1.0", -1.0), c("-0.9", -0.9), c("-0.8", -0.8), c("-0.7", -0.7), c("-0.6", -0.6), c("-0.5", -0.5), c("-0.4", -0.4), c("-0.3", -0.3), c("-0.2", -0.2), c("-0.1", -0.1), c("0.0", 0.0), c("0.1", 0.1), c("0.2", 0.2), c("0.3", 0.3), c("0.4", 0.4), c("0.5", 0.5), c("0.6", 0.6), c("0.7", 0.7), c("0.8", 0.8), c("0.9", 0.9), c("1.0", 1.0)];
+/// The colour grade's overall intensity, in percent.
+const GRADE_MIX: &[Choice] = &[c("0", 0.0), c("5", 5.0), c("10", 10.0), c("15", 15.0), c("20", 20.0), c("25", 25.0), c("30", 30.0), c("35", 35.0), c("40", 40.0), c("45", 45.0), c("50", 50.0), c("55", 55.0), c("60", 60.0), c("65", 65.0), c("70", 70.0), c("75", 75.0), c("80", 80.0), c("85", 85.0), c("90", 90.0), c("95", 95.0), c("100", 100.0)];
+const GRADE_PRESETS: &[Choice] = &[c("off", 0.0), c("vivid", 1.0), c("natural", 2.0), c("cinema", 3.0), c("custom", 4.0)];
+
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "language",
@@ -402,6 +417,146 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("LARP_EXPOSURE"),
+    },
+    Setting {
+        key: "color_grade",
+        page: Page::Picture,
+        label: "Colour grade",
+        about: "A colour grade over the title's own: off (the title's colours), vivid, natural, cinema, or custom (your sliders). Moving a slider makes it custom. SDR only: ignored under HDR. The interface drawn into the picture is graded with it; the layer's own panels are not.",
+        target: Target::Grade(0),
+        choices: GRADE_PRESETS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE"),
+    },
+    Setting {
+        key: "grade_mix",
+        page: Page::Picture,
+        label: "Grade intensity (%)",
+        about: "How much of the colour grade is mixed in, 0 to 100 %.",
+        target: Target::Grade(12),
+        choices: GRADE_MIX,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_MIX"),
+    },
+    Setting {
+        key: "grade_exposure",
+        page: Page::Picture,
+        label: "Grade exposure (EV)",
+        about: "Brightness of the grade, in EV, -1.0 to +1.0.",
+        target: Target::Grade(1),
+        choices: GRADE_EV,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_EXPOSURE"),
+    },
+    Setting {
+        key: "grade_contrast",
+        page: Page::Picture,
+        label: "Grade contrast (%)",
+        about: "Contrast, -30 to +30 %: an S curve that keeps black and white where they are.",
+        target: Target::Grade(2),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_CONTRAST"),
+    },
+    Setting {
+        key: "grade_saturation",
+        page: Page::Picture,
+        label: "Grade saturation (%)",
+        about: "Saturation of every colour, -30 to +30 %.",
+        target: Target::Grade(3),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_SATURATION"),
+    },
+    Setting {
+        key: "grade_vibrance",
+        page: Page::Picture,
+        label: "Grade vibrance (%)",
+        about: "Saturation that favours the duller colours and spares the vivid ones, -30 to +30 %.",
+        target: Target::Grade(4),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_VIBRANCE"),
+    },
+    Setting {
+        key: "grade_temperature",
+        page: Page::Picture,
+        label: "Grade temperature",
+        about: "Warmer (positive, more red and less blue) or cooler (negative), -30 to +30.",
+        target: Target::Grade(5),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_TEMPERATURE"),
+    },
+    Setting {
+        key: "grade_tint",
+        page: Page::Picture,
+        label: "Grade tint",
+        about: "Greener (negative) or more magenta (positive), -30 to +30.",
+        target: Target::Grade(6),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_TINT"),
+    },
+    Setting {
+        key: "grade_shadows",
+        page: Page::Picture,
+        label: "Grade shadows",
+        about: "Lift of the dark tones: raised blacks (positive) or deeper shadows (negative), -30 to +30.",
+        target: Target::Grade(7),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_SHADOWS"),
+    },
+    Setting {
+        key: "grade_midtones",
+        page: Page::Picture,
+        label: "Grade mid-tones",
+        about: "Gamma of the mid-tones: brighter (positive) or darker (negative), -30 to +30.",
+        target: Target::Grade(8),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_MIDTONES"),
+    },
+    Setting {
+        key: "grade_highlights",
+        page: Page::Picture,
+        label: "Grade highlights",
+        about: "Gain of the bright tones: brighter (positive) or dimmer (negative), -30 to +30.",
+        target: Target::Grade(9),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_HIGHLIGHTS"),
+    },
+    Setting {
+        key: "grade_shadow_tone",
+        page: Page::Picture,
+        label: "Grade shadow tint",
+        about: "Tint of the shadows: warm (positive) or cool and teal (negative), -30 to +30.",
+        target: Target::Grade(10),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_SHADOW_TONE"),
+    },
+    Setting {
+        key: "grade_highlight_tone",
+        page: Page::Picture,
+        label: "Grade highlight tint",
+        about: "Tint of the highlights: warm (positive) or cool (negative), -30 to +30.",
+        target: Target::Grade(11),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_HIGHLIGHT_TONE"),
+    },
+    Setting {
+        key: "grade_blues",
+        page: Page::Picture,
+        label: "Grade blues and cyans (%)",
+        about: "More colour and a little light in the blues and cyans (sea, sky), -30 to +30 %.",
+        target: Target::Grade(13),
+        choices: GRADE_STEPS,
+        when: When::Now,
+        env: Some("LARP_COLOR_GRADE_BLUES"),
     },
     Setting {
         key: "frame_generation",

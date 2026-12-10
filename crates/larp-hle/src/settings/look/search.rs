@@ -65,7 +65,7 @@ const SAME: &[&[&str]] = &[
     &["langue", "language", "sprache", "idioma"],
     &["hud", "interface", "ath"],
     &["texte", "text", "police", "font", "taille du texte"],
-    &["couleur", "color", "colour", "farbe"],
+    &["couleur", "couleurs", "color", "colour", "farbe", "color grade", "colour grade", "etalonnage", "etalonnage des couleurs", "saturation", "vibrance", "vibrance", "contraste", "contrast", "temperature", "teinte", "tint", "preset couleurs", "naturel", "cinema", "grading"],
     &["performance", "performances", "perf", "rapide", "fast", "leistung"],
     &["memoire", "memory", "vram", "ram", "budget"],
     &["plein ecran", "fullscreen", "borderless", "sans bordure", "fenetre", "window", "windowed"],

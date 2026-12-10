@@ -273,6 +273,16 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
         },
+        // A preset by its name or number, or a slider's number in the option's range.
+        Target::Grade(i) => match text.trim() {
+            t if i == 0 => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value).or_else(|| {
+                t.parse::<f64>().ok().filter(|v| (0.0..=4.0).contains(v)).map(f64::round)
+            }),
+            t => {
+                let (lo, hi) = (s.choices[0].value, s.choices[s.choices.len() - 1].value);
+                t.parse::<f64>().ok().filter(|v| (lo..=hi).contains(v))
+            }
+        },
         Target::Exposure => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
@@ -328,6 +338,31 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     }
 }
 
+/// The nearest choice of `def` to `v`.
+fn nearest(def: &Setting, v: f64) -> usize {
+    (0..def.choices.len())
+        .min_by(|&a, &b| (def.choices[a].value - v).abs().total_cmp(&(def.choices[b].value - v).abs()))
+        .unwrap_or(0)
+}
+
+/// Makes the colour grade's options show what the grade holds (a preset's
+/// values in the sliders, the preset custom once a slider moved). True if one changed.
+fn grade_sync(opts: &mut [Opt], file: &mut file::File) -> bool {
+    let shown = larp_gpu::grade::shown();
+    let mut changed = false;
+    for o in opts.iter_mut() {
+        let Target::Grade(i) = o.def.target else { continue };
+        let pick = Some(nearest(o.def, shown[usize::from(i)]));
+        if o.wanted != pick || o.running != pick {
+            o.wanted = pick;
+            o.running = pick;
+            file.set(o.def.key, o.def.choices[pick.unwrap_or(0)].text, o.def.page);
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Gives the layer the value of one of its own options that takes effect
 /// while the title runs (`None`: its default); nothing for the others.
 fn ours(target: Target, value: Option<f64>) {
@@ -345,6 +380,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
+        Target::Grade(i) => larp_gpu::grade::ask(usize::from(i), value),
         Target::HudPlacement => larp_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
         Target::HudScale => larp_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
@@ -381,6 +417,7 @@ fn display_choice(target: Target, text: &str) -> String {
         return larp_core::i18n::language_name(text).unwrap_or(text).to_owned();
     }
     let key = match text {
+        "off" if target == Target::Grade(0) => Some("menu.choice.grade_off"),
         "off" => Some("menu.choice.off"),
         "on" => Some("menu.choice.on"),
         "low" => Some("menu.choice.low"),
@@ -399,6 +436,10 @@ fn display_choice(target: Target, text: &str) -> String {
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
         "unlimited" => Some("menu.choice.unlimited"),
+        "vivid" => Some("menu.choice.grade_vivid"),
+        "natural" => Some("menu.choice.grade_natural"),
+        "cinema" => Some("menu.choice.grade_cinema"),
+        "custom" => Some("menu.choice.grade_custom"),
         _ => None,
     };
     key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
@@ -413,6 +454,7 @@ fn ours_status(target: Target) -> String {
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening => larp_gpu::sharpen::status(),
         Target::Exposure => larp_gpu::planes::exposure_status(),
+        Target::Grade(_) => larp_gpu::grade::status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
@@ -618,10 +660,23 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         o.running = o.wanted;
+    }
+    // The grade's sliders first, its preset after (a preset puts its values in
+    // the sliders), then the sliders a variable fixes (they make it custom).
+    let grade_preset = |o: &Opt| o.def.target == Target::Grade(0);
+    for o in opts.iter().filter(|o| !grade_preset(o)) {
         if o.def.target != Target::Language || o.written().is_some() {
             ours(o.def.target, o.written());
         }
     }
+    for o in opts.iter().filter(|o| grade_preset(o)) {
+        ours(o.def.target, o.written());
+    }
+    for o in opts.iter().filter(|o| matches!(o.def.target, Target::Grade(i) if i != 0) && o.env.is_some()) {
+        ours(o.def.target, o.written());
+    }
+    let mut file = file;
+    grade_sync(&mut opts, &mut file);
     let set: Vec<String> = opts
         .iter()
         .filter(|o| o.wanted.is_some())
@@ -870,6 +925,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
+            | Target::Grade(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -917,6 +973,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
+            | Target::Grade(_)
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
