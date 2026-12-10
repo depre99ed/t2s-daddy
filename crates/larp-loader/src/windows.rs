@@ -84,6 +84,14 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         // SAFETY: just mapped, and no title code has run.
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
     }
+    // The `clzero` loops become native calls on a host without `CLZERO`
+    // (`LARP_CLZERO_PATCH=0` leaves them to the exception handler). A failure
+    // leaves the loops as they were: the handler still emulates them.
+    // SAFETY: just mapped, and no title code has run.
+    match unsafe { crate::console_insn::patch_clzero_loops(loaded.base(), &loaded.info) } {
+        Ok(_) => {}
+        Err(e) => tracing::warn!("clzero: patch not applied ({e}); the loops are emulated by exception"),
+    }
     tracing::debug!(
         base = format_args!("{:#x}", loaded.base()),
         preferred = format_args!("{:#x}", loaded.info.image_base),
