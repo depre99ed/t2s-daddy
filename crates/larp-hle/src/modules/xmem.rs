@@ -1517,9 +1517,10 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
     let (gpu_optimal, standard) = larp_gpu::console::current().title_memory();
+    let title_limit = gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed);
     let stats = WorkingSet {
-        title_limit: gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed),
-        title_used: counters.PagefileUsage,
+        title_limit,
+        title_used: reported_use(counters.PagefileUsage, title_limit),
         gpu_optimal_limit: gpu_optimal,
         ..Default::default()
     };
@@ -1533,7 +1534,17 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // title asking.
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed);
-    if asked.is_multiple_of(1024) {
+    if asked == 0 || asked == 1024 || asked.is_multiple_of(65_536) {
+        tracing::info!(
+            asked = asked + 1,
+            which = _which,
+            limit_mb = stats.title_limit >> 20,
+            used_mb = stats.title_used >> 20,
+            process_mb = counters.PagefileUsage >> 20,
+            share = use_share(),
+            "title memory: the title asked how much it uses (LARP_TITLE_USE_SHARE)"
+        );
+    } else if asked.is_multiple_of(1024) {
         tracing::debug!(
             asked = asked + 1,
             which = _which,
@@ -1545,6 +1556,26 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     // SAFETY: checked non-null; the title passes room for the structure.
     unsafe { out.write(stats) };
     1
+}
+
+/// `LARP_TITLE_USE_SHARE=<percent>`: what the title is told it uses, as a share of its limit at
+/// most (1 to 100). The process's commit holds the layer's memory and the card's too, far over
+/// the console's budget (Series S: 7.6 GB), and a title that streams by these figures keeps its
+/// coarse detail (distant trees). Unset or 0: the process's commit, as before.
+fn use_share() -> u32 {
+    static SHARE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SHARE.get_or_init(|| {
+        std::env::var("LARP_TITLE_USE_SHARE").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| (1..=100).contains(v)).unwrap_or(0)
+    })
+}
+
+/// What the title is told it uses: the process's commit, or no more than the share of its limit.
+fn reported_use(process: usize, limit: usize) -> usize {
+    capped_use(process, limit, use_share())
+}
+
+fn capped_use(process: usize, limit: usize, share: u32) -> usize {
+    if share == 0 { process } else { process.min(limit / 100 * share as usize) }
 }
 
 /// Hands title memory (standard, in 2 MiB pages) to the system. The other
@@ -1588,5 +1619,18 @@ pub(crate) fn module() -> HleModule {
             hle_export!(XMemGetWorkingSetStatistics),
             hle_export!(XMemTransferMemory),
         ],
+    }
+}
+
+#[cfg(test)]
+mod use_share_tests {
+    use super::capped_use;
+
+    #[test]
+    fn the_use_told_is_the_commit_or_the_share_of_the_limit() {
+        let gb = 1usize << 30;
+        assert_eq!(capped_use(20 * gb, 8 * gb, 0), 20 * gb, "unset: as before");
+        assert_eq!(capped_use(20 * gb, 8 * gb, 60), 8 * gb / 100 * 60);
+        assert_eq!(capped_use(2 * gb, 8 * gb, 60), 2 * gb, "under the share: the real figure");
     }
 }
