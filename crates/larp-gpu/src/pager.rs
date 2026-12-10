@@ -89,7 +89,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 /// The pager's page and a small page's slot.
 pub const PAGE: usize = 64 << 10;
@@ -819,6 +820,70 @@ unsafe fn chunk(map: *mut u8, i: usize) -> *mut u64 {
 /// `physical_count` at +1, the base at +8, the chunks from +16), alive and
 /// the caller's for the call.
 pub unsafe fn alloc_map(map: *mut u8) -> bool {
+    // SAFETY: the same contract.
+    match unsafe { alloc_map_try(map) } {
+        Ok(()) => {
+            REFUSAL_STREAK.with(|s| s.set((0, 0)));
+            true
+        }
+        // The locks are dropped here; a tight retry loop is slowed down.
+        Err(true) => {
+            backoff_refusal();
+            false
+        }
+        Err(false) => false,
+    }
+}
+
+/// How many refusals in a row, with nothing freed in between, before a
+/// caller waits (ported from skuza-oss/vodka, GPL-3.0, upstream #3746).
+const REFUSAL_SPIN_THRESHOLD: u32 = 16;
+/// The longest wait of a refused caller.
+const REFUSAL_BACKOFF: Duration = Duration::from_millis(1);
+
+/// Counts the releases; a refused caller waits for the next one.
+static FREED_GEN: AtomicU64 = AtomicU64::new(0);
+static FREED_WAITERS: AtomicUsize = AtomicUsize::new(0);
+static FREED_WAIT: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+thread_local! {
+    /// The release count of the thread's last refusal, and its refusals in a
+    /// row since.
+    static REFUSAL_STREAK: std::cell::Cell<(u64, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Wakes the refused callers after a release.
+fn notify_freed() {
+    FREED_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if FREED_WAITERS.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        let _guard = FREED_WAIT.0.lock().unwrap_or_else(|e| e.into_inner());
+        FREED_WAIT.1.notify_all();
+    }
+}
+
+/// After the 16th refusal in a row with no release between, waits up to 1 ms
+/// for one. Called with no pager lock held.
+fn backoff_refusal() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let epoch = FREED_GEN.load(SeqCst);
+    let (last, streak) = REFUSAL_STREAK.with(std::cell::Cell::get);
+    let streak = if streak == 0 || last != epoch { 1 } else { streak.saturating_add(1) };
+    REFUSAL_STREAK.with(|s| s.set((epoch, streak)));
+    if streak <= REFUSAL_SPIN_THRESHOLD {
+        return;
+    }
+    FREED_WAITERS.fetch_add(1, SeqCst);
+    let guard = FREED_WAIT.0.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = FREED_WAIT.1.wait_timeout_while(guard, REFUSAL_BACKOFF, |()| FREED_GEN.load(SeqCst) == epoch);
+    FREED_WAITERS.fetch_sub(1, SeqCst);
+}
+
+/// [`alloc_map`] under the locks: `Err(true)` if the map is refused,
+/// `Err(false)` if the arena is not open.
+///
+/// # Safety
+/// As [`alloc_map`].
+unsafe fn alloc_map_try(map: *mut u8) -> Result<(), bool> {
     let t = Locked::take();
     // SAFETY: the map's header and chunks, by the contract.
     let (virtuals, physicals) = unsafe { (usize::from(map.read()), usize::from(map.add(1).read())) };
@@ -841,12 +906,12 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     if t.used().wrapping_add(total) > t.budget() {
         t.starve();
         refuse(REFUSED_BUDGET, total);
-        return false;
+        return Err(true);
     }
     let mut g = state();
     let Some(st) = g.as_mut() else {
         breach(format_args!("a resource map's hand-out before the arena was opened; it is refused"));
-        return false;
+        return Err(false);
     };
     let mut done = 0;
     for i in 0..count {
@@ -877,7 +942,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
             }
         }
         add(REFUSED_MAPS, 1);
-        return false;
+        return Err(true);
     }
     for i in 0..count {
         let s = size(i);
@@ -893,7 +958,7 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     // SAFETY: as above; the title's map takes its first chunk's address as
     // its base (whatever +24 holds when the map is empty).
     unsafe { map.add(8).cast::<u64>().write_unaligned(map.add(24).cast::<u64>().read_unaligned()) };
-    true
+    Ok(())
 }
 
 /// The slots of a small chunk of `size` bytes; a chunk of no bytes takes
@@ -955,6 +1020,7 @@ pub unsafe fn free_map(map: *mut u8) {
             crate::texevents::unmapped(at, bytes as usize);
         }
     }
+    notify_freed();
 }
 
 /// The trim of the chunk at `at`, `size` bytes, to its first `kept` slots
