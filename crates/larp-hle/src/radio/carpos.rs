@@ -64,6 +64,15 @@ impl Finder {
         self.found
     }
 
+    /// How the search goes, for the log: looks with the camera moving, and the three triples that
+    /// followed it best (`+offset near/followed`).
+    pub(crate) fn report(&self) -> String {
+        let mut best: Vec<(usize, &Candidate)> = self.candidates.iter().enumerate().collect();
+        best.sort_by(|a, b| b.1.followed.cmp(&a.1.followed).then(b.1.near.cmp(&a.1.near)));
+        let top: Vec<String> = best.iter().take(3).map(|(i, c)| format!("+{:#x} {}/{}", 4 * i, c.near, c.followed)).collect();
+        format!("{} looks with the camera moving, best {}", self.looks, top.join(", "))
+    }
+
     /// The car's position in these floats of its entity, once its place is found.
     pub(crate) fn position(&self, floats: &[f32]) -> Option<[f32; 3]> {
         triple(floats, self.found?)

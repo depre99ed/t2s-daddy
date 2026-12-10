@@ -67,6 +67,9 @@ pub(crate) struct Params {
     pan: f32,
     /// A last fade (linear gain, 1: none): the music dies away before it stops outside.
     fade: f32,
+    /// How fast the sound glides to this one (time constant, s): a door that opens is quick, one
+    /// that closes is softer.
+    glide: f32,
 }
 
 const LOW_SHELF_HZ: f32 = 100.0;
@@ -78,13 +81,13 @@ const HIGH_SHELF_HZ: f32 = 5_000.0;
 /// down, tweeters rolling off near 13.5 kHz, narrower than the recording (the speakers are around
 /// you), a few early reflections. 2 dB lower to leave room for the bass.
 pub(crate) const CABIN: Params =
-    Params { low_db: 5.5, low_mid_db: -2.0, presence_db: 2.0, high_db: -4.0, cut_hz: 13_500.0, level_db: -2.0, width: 0.75, wet: 0.18, pan: 0.0, fade: 1.0 };
+    Params { low_db: 5.5, low_mid_db: -2.0, presence_db: 2.0, high_db: -4.0, cut_hz: 13_500.0, level_db: -2.0, width: 0.75, wet: 0.18, pan: 0.0, fade: 1.0, glide: 0.25 };
 /// A door open, the player at it: much of the detail spills out, lower, narrower.
 pub(crate) const DOOR_OPEN: Params =
-    Params { low_db: 2.0, low_mid_db: -1.0, presence_db: 1.0, high_db: -5.0, cut_hz: 5_000.0, level_db: -7.0, width: 0.45, wet: 0.08, pan: 0.0, fade: 1.0 };
+    Params { low_db: 2.0, low_mid_db: -1.0, presence_db: 1.0, high_db: -5.0, cut_hz: 5_000.0, level_db: -7.0, width: 0.45, wet: 0.08, pan: 0.0, fade: 1.0, glide: 0.12 };
 /// Outside, the doors closed: the body keeps the highs, the bass carries through; one source.
 pub(crate) const OUTSIDE: Params =
-    Params { low_db: 3.0, low_mid_db: 0.0, presence_db: 0.0, high_db: -6.0, cut_hz: 650.0, level_db: -15.0, width: 0.15, wet: 0.02, pan: 0.0, fade: 1.0 };
+    Params { low_db: 3.0, low_mid_db: 0.0, presence_db: 0.0, high_db: -6.0, cut_hz: 650.0, level_db: -15.0, width: 0.15, wet: 0.02, pan: 0.0, fade: 1.0, glide: 0.45 };
 
 /// Walking away (distance 1): this much lower, and the cutoff this much lower (in octaves).
 const AWAY_DB: f32 = -16.0;
@@ -92,8 +95,6 @@ const AWAY_OCTAVES: f32 = 0.5;
 /// Heard from behind, the head takes a little of the highs: the cutoff this much lower.
 const BEHIND_OCTAVES: f32 = 0.4;
 
-/// How fast the parameters glide (time constant): a door's swing.
-const GLIDE_S: f32 = 0.18;
 /// The direction glides faster: it follows the camera as it turns.
 const PAN_GLIDE_S: f32 = 0.04;
 /// The coefficients are remade every this many frames.
@@ -377,7 +378,7 @@ impl Cabin {
 
     /// One glide step over `frames` frames towards `to`.
     fn glide(&mut self, to: Params, frames: usize) {
-        let k = 1.0 - (-(frames as f32) / (GLIDE_S * self.rate)).exp();
+        let k = 1.0 - (-(frames as f32) / (to.glide.max(0.01) * self.rate)).exp();
         let n = &mut self.now;
         let lerp = |a: f32, b: f32| a + (b - a) * k;
         n.low_db = lerp(n.low_db, to.low_db);
@@ -508,13 +509,13 @@ mod tests {
     fn the_scene_glides_without_a_step() {
         // From the cabin to outside: no frame jumps (a click) on a steady low tone.
         let mut c = Cabin::new(RATE, CABIN);
-        let mut s = sine(100.0, 48_000);
+        let mut s = sine(100.0, 144_000);
         c.process(&mut s[..4_800], CABIN);
         c.process(&mut s[4_800..], OUTSIDE);
         let worst = s.windows(2).map(|w| (w[1][0] - w[0][0]).abs()).fold(0.0, f32::max);
         // A 100 Hz sine of 0.25 moves at most ~0.0033 a frame; the glide adds little to it.
         assert!(worst < 0.01, "largest step {worst}");
-        // And it gets there in about a second.
+        // And it gets there within three seconds (the closing door's soft glide).
         let p = c.params();
         assert!((p.level_db - OUTSIDE.level_db).abs() < 0.5 && (p.cut_hz / OUTSIDE.cut_hz - 1.0).abs() < 0.1, "{p:?}");
     }
@@ -552,7 +553,7 @@ mod tests {
 
     /// Not a check: renders `LARP_CABIN_DEMO_IN` (raw f32 stereo, 48 kHz) as a drive then a walk
     /// away, into `LARP_CABIN_DEMO_OUT` (same format), for listening. 0 to 10 s in the car, then
-    /// out as the tick does it: a door open for 0.9 s, closed, walking away from 1.5 s to 5 s.
+    /// out as the tick does it: a door open for 1.3 s, closed, walking away.
     #[test]
     #[ignore = "writes a file to listen to"]
     fn demo_render() {
@@ -568,7 +569,7 @@ mod tests {
             let t = (i * block) as f32 / RATE;
             let to = if t < 10.0 {
                 CABIN
-            } else if t < 10.9 {
+            } else if t < 11.3 {
                 target(Place::at(Scene::DoorOpen, 0.0))
             } else {
                 target(Place { pan: 0.8, ..Place::at(Scene::Outside, ((t - 11.5) / 5.5).clamp(0.0, 1.0)) })

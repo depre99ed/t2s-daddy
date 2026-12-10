@@ -94,7 +94,7 @@ const END_FADE: Duration = Duration::from_millis(2_500);
 /// camera goes, [`NEAR_M`] being next to it and [`FAR_M`] walked away.
 const PLACE_CAR_AFTER: Duration = Duration::from_millis(350);
 const CAR_AHEAD_M: f32 = 2.5;
-const DOOR: Duration = Duration::from_millis(900);
+const DOOR: Duration = Duration::from_millis(1_300);
 const AWAY_FROM: Duration = Duration::from_millis(1_500);
 /// How long the mode's notice shows.
 const NOTICE: Duration = Duration::from_millis(2500);
@@ -842,6 +842,11 @@ struct Core {
     /// The search of where the vehicle's entity keeps its position, and the last one read.
     finder: carpos::Finder,
     car_seen: Option<[f32; 3]>,
+    /// When the search last said how it goes (it says so now and then until it finds).
+    finder_said: Option<Instant>,
+    /// The seat emptied and the music is heard from outside, but the vehicle state has not
+    /// settled yet (a flicker back into the seat undoes it).
+    out_pending: bool,
     last_tick: Option<Instant>,
     /// The pad gestures: mode, next, previous.
     pads: [Presses; 3],
@@ -884,6 +889,8 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> R {
         car: None,
         finder: carpos::Finder::default(),
         car_seen: None,
+        finder_said: None,
+        out_pending: false,
         last_tick: None,
         pads: Default::default(),
         keys_down: [false; 3],
@@ -1309,13 +1316,32 @@ pub(crate) fn tick() {
         // Getting out on foot with the folder's music playing: it is heard from outside the car
         // for a while (`cabin.rs`). A pause, the map, a cut scene or the game in the background
         // stop it at once, as before.
+        // The music turns to the outside as soon as the seat empties (not once the state settles,
+        // a quarter of a second later); a flicker back into the seat undoes it.
+        let stepping_out = !vehicle && block == Some("out of vehicle");
+        let lingers = core.playing && c.cabin && cabin::applies();
+        if stepping_out && in_car && core.out_at.is_none() && lingers {
+            core.out_at = Some(now);
+            core.out_pending = true;
+            // Where the car was when the player was last in it; else the camera places it.
+            core.car = core.car_seen;
+        }
+        if core.out_pending && vehicle {
+            core.out_at = None;
+            core.out_pending = false;
+        }
         match moved {
-            Some(false) if block == Some("out of vehicle") && core.playing && c.cabin && cabin::applies() => {
-                core.out_at = Some(now);
-                // Where the car was when the player was last in it; else the camera places it.
-                core.car = core.car_seen;
+            Some(false) if block == Some("out of vehicle") && (core.out_at.is_some() || lingers) => {
+                if core.out_at.is_none() {
+                    core.out_at = Some(now);
+                    core.car = core.car_seen;
+                }
+                core.out_pending = false;
             }
-            Some(false) => core.out_at = None,
+            Some(false) => {
+                core.out_at = None;
+                core.out_pending = false;
+            }
             Some(true) => core.in_at = Some(now),
             None => {}
         }
@@ -1349,8 +1375,9 @@ pub(crate) fn tick() {
         // Outside the car the music lingers, and it carries on when the player gets back in
         // before the end (until the engine is heard again).
         let lingering = core.out_at.is_some_and(|t| now.saturating_duration_since(t) < LINGER);
-        if !lingering || (in_car && engine_on) {
+        if !lingering || (in_car && vehicle && engine_on && !core.out_pending) {
             core.out_at = None;
+            core.out_pending = false;
         }
         let want = core.mode && ((in_car && engine_on) || lingering);
         let listener = crate::dlssfg::listener().filter(|(_, age)| *age < Duration::from_secs(1)).map(|(l, _)| l);
@@ -1365,6 +1392,13 @@ pub(crate) fn tick() {
                     tracing::info!("radio music: the car's position found in its entity (+{:#x}); the music is heard from it once out", 4 * i);
                 }
                 core.car_seen = core.finder.position(&floats);
+                if core.finder.found().is_none() && core.finder_said.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(15)) {
+                    core.finder_said = Some(now);
+                    tracing::info!("radio music: the car's position not found yet ({}; camera {})", core.finder.report(), if listener.is_some() { "read" } else { "not read" });
+                }
+            } else if core.finder_said.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(15)) {
+                core.finder_said = Some(now);
+                tracing::info!("radio music: the car's entity is not read (no vehicle found for the seat)");
             }
         }
         if let (Some(out), None, Some(l)) = (core.out_at, core.car, listener)
@@ -1372,7 +1406,9 @@ pub(crate) fn tick() {
         {
             core.car = Some([0, 1, 2].map(|i| l.position[i] + l.forward[i] * CAR_AHEAD_M));
         }
-        let place = acoustics(now, in_car, core.in_at, core.out_at, core.car.zip(listener));
+        // A pause in the car keeps the cabin (the music comes back as it was); stepping out does not.
+        let inside = in_car && !core.out_pending;
+        let place = acoustics(now, inside, core.in_at, core.out_at, core.car.zip(listener));
         cabin::set_place(place);
         cabin::set_car(if core.out_at.is_some() { core.car } else { None });
         if c.probe && core.scene_last != Some(place.scene) {
