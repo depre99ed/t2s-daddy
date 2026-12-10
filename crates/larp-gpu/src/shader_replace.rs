@@ -862,6 +862,11 @@ fn nvidia_shadow_policy(
     NvidiaShadowPolicy::UseO3
 }
 
+/// Whether the folder has a replacement for program `hash` of `stage`.
+pub fn has(hash: &str, stage: &str) -> bool {
+    entry(hash, stage).is_some()
+}
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.

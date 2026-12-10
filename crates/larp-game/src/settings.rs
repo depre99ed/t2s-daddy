@@ -60,6 +60,9 @@ pub enum Target {
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
+    /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
+    /// default, nothing is changed). Read once, before the title runs.
+    ScreenEffect(ScreenEffect),
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -86,6 +89,7 @@ impl Target {
             Target::NvapiCvv => Some("off"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
+            Target::ScreenEffect(_) => Some("on"),
         }
     }
 
@@ -106,9 +110,27 @@ impl Target {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
+            | Target::ScreenEffect(_)
             | Target::Language => false,
         }
     }
+}
+
+/// One of the title's screen effects the layer can leave out ([`Target::ScreenEffect`]).
+/// Ported from skuza-oss/vodka, whose toggles come from Darner (GPL-3.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenEffect {
+    /// Depth of field: the circle of confusion made 0 (`larp_gpu::shader_cache`).
+    DepthOfField,
+    /// The vignette of the final composite (`larp_gpu::shader_cache`).
+    Vignette,
+    /// The darker vignette when aiming or moving fast (`apps/larp` `hooks::aim_vignette`).
+    AimVignette,
+    /// The screen gradient behind the dark screen edges, in the composite and the
+    /// local-exposure grid (`larp_gpu::shader_cache`).
+    DarkEdges,
+    /// Heat-haze shimmer distortion (`larp_gpu::shader_cache`).
+    HeatHaze,
 }
 
 /// A size as one number, a [`Choice`]'s value for [`Target::OutputSize`]:
@@ -494,6 +516,56 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0)],
         when: When::Now,
         env: None,
+    },
+    Setting {
+        key: "depth_of_field",
+        page: Page::Picture,
+        label: "Depth of field",
+        about: "Off: no depth-of-field blur, everything stays in focus. On by default.",
+        target: Target::ScreenEffect(ScreenEffect::DepthOfField),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_DEPTH_OF_FIELD"),
+    },
+    Setting {
+        key: "vignette",
+        page: Page::Picture,
+        label: "Vignette",
+        about: "Off: the corners of the picture are not darkened. On by default.",
+        target: Target::ScreenEffect(ScreenEffect::Vignette),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_VIGNETTE"),
+    },
+    Setting {
+        key: "aim_vignette",
+        page: Page::Picture,
+        label: "Aim and speed vignette",
+        about: "Game build 1.0.2.1 only. Off: no dark vignette when aiming or moving fast; the exposure then stays as it is too.",
+        target: Target::ScreenEffect(ScreenEffect::AimVignette),
+        choices: SWITCH,
+        when: When::Start("the title's code is patched for it once, before it runs"),
+        env: Some("LARP_AIM_VIGNETTE"),
+    },
+    Setting {
+        key: "dark_edges",
+        page: Page::Picture,
+        label: "Dark screen edges",
+        about: "Partial: if square blocks show, turn it back on. Off: the top, bottom and sides are not darkened.",
+        target: Target::ScreenEffect(ScreenEffect::DarkEdges),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_DARK_EDGES"),
+    },
+    Setting {
+        key: "heat_haze",
+        page: Page::Picture,
+        label: "Heat haze",
+        about: "Off: skips the heat shimmer distortion, the sky and atmosphere stay as they are.",
+        target: Target::ScreenEffect(ScreenEffect::HeatHaze),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_HEAT_HAZE"),
     },
     Setting {
         key: "gamma",
