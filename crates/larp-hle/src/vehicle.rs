@@ -357,6 +357,13 @@ fn in_play(base: usize) -> bool {
     }
 }
 
+/// The title is in play now (no front end, pause or map, and a local player): a seat of `None`
+/// is then the player on foot, not a pause. `false` when the build is not known (nothing read).
+pub fn in_play_now() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    base != 0 && in_play(base)
+}
+
 /// Where the local player sits: none on foot, out of play, or when neither
 /// feature is on.
 pub fn seat() -> Seat {

@@ -431,6 +431,7 @@ mod backends {
             };
             let gain = if self.active == Active::Folder { self.folder().map(folder::Player::gain_handle) } else { None };
             drive::set_sink(gain);
+            crate::radio::cabin::set_folder_active(self.active == Active::Folder);
             tracing::info!(source = if self.active == Active::Spotify { "spotify" } else { "folder" }, "radio music: playing from");
         }
 

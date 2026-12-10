@@ -423,6 +423,17 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
             "Source dossier seulement : ta musique est mélangée dans le canal de la radio du jeu, à la place de la radio coupée, et passe par la suite de la chaîne audio du jeu comme elle. Non : elle joue sur une sortie audio à part, à côté du jeu (comme avant). Spotify n'est pas concerné : son son reste dans l'appli, jamais capté. Sans effet sans le mode radio, ni quand « ta musique comme station du jeu » est actif (il l'emporte) ; pris en compte au lancement du jeu.",
             "Folder source only: your music is mixed into the game's radio channel, in place of the radio that is cut, and goes through the rest of the game's audio chain as the radio does. No: it plays on an audio output of its own, beside the game (as before). Spotify is not affected: its sound stays in its app, never captured. No effect without the radio mode, nor while \"your music as the game's station\" is on (it wins); read when the game starts.",
         ),
+        values: &[("", "Par défaut (non)", "Default (no)"), ("1", "Oui", "Yes")],
+    },
+    RunnerOption {
+        key: "LARP_RADIO_CABIN",
+        category: Category::Advanced,
+        experimental: false,
+        name: ("Radio : son de voiture", "Radio: car sound"),
+        about: (
+            "Source dossier seulement : ta musique sonne comme sortie des haut-parleurs de la voiture (graves de l'habitacle, aigus un peu adoucis, quelques échos très courts), sans effet « radio » forcé. Quand tu descends, tu l'entends de dehors quelques secondes : portière ouverte, puis fermée (étouffée), puis de plus en plus loin, avant qu'elle s'arrête. Une pause, la carte ou une cinématique l'arrêtent tout de suite. Non : le son brut d'avant. Pris en compte au lancement du jeu.",
+            "Folder source only: your music sounds as it comes out of the car's speakers (the cabin's bass, slightly softer treble, a few very short reflections), with no forced \"radio\" effect. When you get out you hear it from outside for a few seconds: door open, then closed (muffled), then further away, before it stops. A pause, the map or a cut scene stop it at once. No: the plain sound as before. Read when the game starts.",
+        ),
         values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
     },
     RunnerOption {
@@ -434,7 +445,7 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
             "Source dossier seulement : le runner décode lui-même les flux de la radio du jeu ; en voiture, mode actif, ta musique prend la place du son décodé de la station, et le jeu la traite comme sa propre radio (habitacle, étouffement portière ouverte ou dehors, spatialisation). La station est devinée (flux stéréo long qui démarre avec un changement de station) ; si besoin, LARP_RADIO_XMA_CONTEXTS=<numéros> la désigne dans le launcher. Il l'emporte sur « musique dans le son du jeu ». Non : l'autre réglage s'applique. Sans effet sans le mode radio ; pris en compte au lancement du jeu.",
             "Folder source only: the runner decodes the game's radio streams itself; in a vehicle with the mode on, your music takes the place of the station's decoded sound, and the game treats it as its own radio (cabin, muffling with a door open or outside, spatialisation). The station is a guess (a long stereo stream that starts with a station change); if needed, LARP_RADIO_XMA_CONTEXTS=<numbers> names it in the launcher. It wins over \"music inside the game's sound\". No: that other setting applies. No effect without the radio mode; read when the game starts.",
         ),
-        values: &[("", "Par défaut (oui)", "Default (yes)"), ("0", "Non", "No")],
+        values: &[("", "Par défaut (non)", "Default (no)"), ("1", "Oui", "Yes")],
     },
     RunnerOption {
         key: "LARP_RADIO_MODE_KEY",

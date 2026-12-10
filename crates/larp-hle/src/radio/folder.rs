@@ -601,6 +601,9 @@ mod os {
             let mut paused = true;
             let mut current_gain = 0f32;
             let mut frames = vec![[0f32; 2]; size as usize];
+            // The car's acoustics (`cabin.rs`), at the output's rate, starting where the scene is.
+            let (scene, distance) = crate::radio::cabin::scene();
+            let mut acoustics = crate::radio::cabin::Cabin::new(rate, crate::radio::cabin::target(scene, distance));
             loop {
                 // The commands: wait for one while there is nothing to play.
                 // While it plays it wakes 50 times a second to keep about 120 ms in the output.
@@ -645,6 +648,10 @@ mod os {
                 }
                 if got == 0 {
                     continue;
+                }
+                if crate::radio::cabin::enabled() {
+                    let (scene, distance) = crate::radio::cabin::scene();
+                    acoustics.process(&mut frames[..got], crate::radio::cabin::target(scene, distance));
                 }
                 let target = f32::from_bits(gain.load(Ordering::Relaxed));
                 let data = render.GetBuffer(got as u32)? as *mut f32;

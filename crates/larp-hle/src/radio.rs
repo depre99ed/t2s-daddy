@@ -14,13 +14,19 @@
 //!   No bumper is ever used: in a vehicle they are the weapon wheel and the shot. The defaults
 //!   come from third-party guides of the controls and are to be confirmed in play. A gesture is
 //!   `<button>-<single|double|long>` or `none`; the title still gets every button as it is.
-//! - **The folder's music plays inside the game** (`LARP_RADIO_MUSIC_INGAME`, on by default, folder
+//! - **The car's acoustics** (`LARP_RADIO_CABIN`, on by default, folder source only): the music, on
+//!   an output of its own, sounds as from the car's speakers in the cabin, then from outside the car
+//!   (a door open, then closed, then walking away) for a few seconds once the player gets out
+//!   (`cabin.rs`). A pause, the map or a cut scene still stop it at once.
+//! - **The folder's music plays inside the game** (`LARP_RADIO_MUSIC_INGAME=1`, off by default: the
+//!   group it is added to does not reach the output, as the probe showed; folder
 //!   source only): the player's thread decodes and resamples to the mixer's rate into a lock-free
 //!   ring (`ingame.rs`) and the mixer's hook adds one frame of it to the radio's group, after the
 //!   game's radio has been cut there, so the sound goes through the rest of the game's chain
 //!   (sends, master, final rendering). `0`: the music plays on an output of its own, as before.
 //!   Spotify's sound is never captured: it stays in its app, driven as before.
-//! - **The folder's music as the game's own station** (`LARP_RADIO_MUSIC_XMA`, on by default, folder
+//! - **The folder's music as the game's own station** (`LARP_RADIO_MUSIC_XMA=1`, off by default: the
+//!   stations are not among the XMA streams the runner decodes, as the probe showed; folder
 //!   source only; it takes the place of the mixer mix above): the runner decodes the game's
 //!   compressed streams itself (`modules/audio.rs`), so while the mode is on and the player is in a
 //!   vehicle the blocks of the context recognised as the radio's station are overwritten with the
@@ -46,6 +52,7 @@
 //!   carry sound, the radio group's level with the music's volume, when a group of the radio-like
 //!   kind (13 to 61) starts and stops, and the words of a new group's header.
 
+mod cabin;
 mod drive;
 mod duck;
 mod fader;
@@ -75,6 +82,12 @@ use crate::modules::gameinput::mouse::parse_vk;
 const SETTLE: Duration = Duration::from_millis(250);
 /// The tick's pace.
 const TICK: Duration = Duration::from_millis(50);
+/// Once the player gets out with the folder's music playing, it is heard from outside the car
+/// this long (`cabin.rs`), then fades out and pauses; a door is open for [`DOOR`] of it, and the
+/// player is taken to walk away from [`AWAY_FROM`] on.
+const LINGER: Duration = Duration::from_millis(5_000);
+const DOOR: Duration = Duration::from_millis(900);
+const AWAY_FROM: Duration = Duration::from_millis(1_500);
 /// How long the mode's notice shows.
 const NOTICE: Duration = Duration::from_millis(2500);
 /// A short press is at most this long (a longer one is a hold: the game's own action), and the
@@ -269,11 +282,15 @@ pub(crate) struct Config {
     pub engine_group: Option<usize>,
     /// `LARP_RADIO_GROUP`: the mixer group of the game's radio (1).
     pub group: usize,
-    /// `LARP_RADIO_MUSIC_INGAME`: the folder's music is mixed into the game's radio group (on by
-    /// default; `0`: an output of its own).
+    /// `LARP_RADIO_CABIN`: the folder's music sounds as from the car's speakers, then from outside
+    /// the car once the player gets out (`cabin.rs`; on by default, `0` turns it off).
+    pub cabin: bool,
+    /// `LARP_RADIO_MUSIC_INGAME=1`: the folder's music is mixed into the game's radio group (off by
+    /// default: that group does not reach the output, the probe showed it; kept for the probe).
     pub ingame: bool,
-    /// `LARP_RADIO_MUSIC_XMA`: the folder's music replaces the decoded blocks of the game's radio
-    /// station (on by default; folder source only, in effect once the folder's player runs).
+    /// `LARP_RADIO_MUSIC_XMA=1`: the folder's music replaces the decoded blocks of the game's radio
+    /// station (off by default: the stations are not XMA streams, the probe showed it; folder
+    /// source only, in effect once the folder's player runs).
     pub xma: bool,
     /// `LARP_RADIO_XMA_CONTEXTS=<ids>`: the contexts that are the station, by hand (empty: guessed).
     pub xma_contexts: Vec<u32>,
@@ -448,8 +465,9 @@ impl Config {
             engine_group,
             duck_db,
             group,
-            ingame: !text("LARP_RADIO_MUSIC_INGAME").is_some_and(|v| !flag(Some(&v))),
-            xma: !text("LARP_RADIO_MUSIC_XMA").is_some_and(|v| !flag(Some(&v))),
+            cabin: !text("LARP_RADIO_CABIN").is_some_and(|v| !flag(Some(&v))),
+            ingame: text("LARP_RADIO_MUSIC_INGAME").is_some_and(|v| flag(Some(&v))),
+            xma: text("LARP_RADIO_MUSIC_XMA").is_some_and(|v| flag(Some(&v))),
             xma_contexts: text("LARP_RADIO_XMA_CONTEXTS").map(|v| xma::parse_contexts(&v)).unwrap_or_default(),
             probe: flag(get("LARP_RADIO_PROBE").as_deref()),
             probe_ab: flag(get("LARP_RADIO_PROBE_AB").as_deref()),
@@ -804,6 +822,12 @@ struct Core {
     engine: duck::Engine,
     /// The music plays (the last order sent).
     playing: bool,
+    /// When the player got out with the folder's music playing (it is heard from outside the car
+    /// for [`LINGER`]), and when the player last got in (a door is open for [`DOOR`]).
+    out_at: Option<Instant>,
+    in_at: Option<Instant>,
+    /// The car's acoustics last set (for the probe's line).
+    scene_last: Option<cabin::Scene>,
     last_tick: Option<Instant>,
     /// The pad gestures: mode, next, previous.
     pads: [Presses; 3],
@@ -840,6 +864,9 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> R {
         duck_db: 0.0,
         engine: duck::Engine::default(),
         playing: false,
+        out_at: None,
+        in_at: None,
+        scene_last: None,
         last_tick: None,
         pads: Default::default(),
         keys_down: [false; 3],
@@ -862,7 +889,8 @@ fn in_vehicle() -> bool {
 /// Why the music cannot play right now, as the probe words it (`None`: in a vehicle in play).
 fn vehicle_block() -> Option<&'static str> {
     if crate::vehicle::seat() == crate::vehicle::Seat::None {
-        Some("out of vehicle")
+        // On foot only when the title is in play: a pause, the map or the front end read as no seat.
+        Some(if crate::vehicle::in_play_now() { "out of vehicle" } else { "paused" })
     } else if crate::vehicle::is_cinematic_camera_active() {
         Some("cutscene")
     } else if crate::settings::is_open() {
@@ -1259,8 +1287,20 @@ pub(crate) fn tick() {
             larp_gpu::overlay::t2::notice::hide(number);
             core.notice = None;
         }
-        core.vehicle.step(now, vehicle);
+        let moved = core.vehicle.step(now, vehicle);
         let in_car = core.vehicle.state();
+        // Getting out on foot with the folder's music playing: it is heard from outside the car
+        // for a while (`cabin.rs`). A pause, the map, a cut scene or the game in the background
+        // stop it at once, as before.
+        match moved {
+            Some(false) if block == Some("out of vehicle") && core.playing && c.cabin && cabin::applies() => core.out_at = Some(now),
+            Some(false) => core.out_at = None,
+            Some(true) => core.in_at = Some(now),
+            None => {}
+        }
+        if matches!(block, Some(b) if b != "out of vehicle") && !in_car {
+            core.out_at = None;
+        }
         let bumpers = HELD.load(Ordering::Relaxed) & BUMPERS != 0;
         let bumper = in_car && bumpers && !core.bumpers_down;
         core.bumpers_down = bumpers;
@@ -1285,7 +1325,19 @@ pub(crate) fn tick() {
         MUTE.store(mute_for(core.mode, c.group, c.xma && ingame::ring().is_some()), Ordering::Relaxed);
         // The mode replaces the game's radio: the music plays in a vehicle in play whether that
         // radio is on or off.
-        let want = core.mode && in_car && engine_on;
+        // Outside the car the music lingers, and it carries on when the player gets back in
+        // before the end (until the engine is heard again).
+        let lingering = core.out_at.is_some_and(|t| now.saturating_duration_since(t) < LINGER);
+        if !lingering || (in_car && engine_on) {
+            core.out_at = None;
+        }
+        let want = core.mode && ((in_car && engine_on) || lingering);
+        let (scene, distance) = acoustics(now, in_car, core.in_at, core.out_at);
+        cabin::set_scene(scene, distance);
+        if c.probe && core.scene_last != Some(scene) {
+            tracing::info!("radio probe: car acoustics {scene:?} (distance {distance:.2}, effects {})", if cabin::applies() { "on" } else { "off" });
+        }
+        core.scene_last = Some(scene);
         let block = block.or(if in_car && !engine_on { Some("engine off") } else { None });
         if !core.mode {
             core.last_block = "mode off";
@@ -1352,6 +1404,24 @@ pub(crate) fn tick() {
     }
 }
 
+/// Where the music is heard from: in the car (a door open for [`DOOR`] after getting in), or
+/// outside after getting out (a door open, then closed, then walking away from [`AWAY_FROM`]).
+fn acoustics(now: Instant, in_car: bool, in_at: Option<Instant>, out_at: Option<Instant>) -> (cabin::Scene, f32) {
+    let since = |t: Instant| now.saturating_duration_since(t);
+    if in_car {
+        let door = in_at.is_some_and(|t| since(t) < DOOR);
+        return (if door { cabin::Scene::DoorOpen } else { cabin::Scene::Cabin }, 0.0);
+    }
+    match out_at {
+        Some(t) if since(t) < DOOR => (cabin::Scene::DoorOpen, 0.0),
+        Some(t) => {
+            let away = (since(t).as_secs_f32() - AWAY_FROM.as_secs_f32()) / (LINGER - AWAY_FROM).as_secs_f32();
+            (cabin::Scene::Outside, away.clamp(0.0, 1.0))
+        }
+        None => (cabin::Scene::Cabin, 0.0),
+    }
+}
+
 /// Reads the settings and starts what they ask for (nothing without `LARP_RADIO_MUSIC=1`,
 /// `LARP_SPOTIFY=1` or `LARP_RADIO_PROBE=1`). Before the title runs.
 pub fn install() {
@@ -1359,6 +1429,7 @@ pub fn install() {
     if !c.enabled && !c.probe {
         return;
     }
+    cabin::set_enabled(c.cabin);
     if c.enabled {
         // The folder's player keeps a ring for either way into the game: the mixer's hook or the station.
         spotify::start(Settings { volume: c.volume, kind: c.kind, music_dir: c.music_dir.clone(), shuffle: c.shuffle, title: c.title, ingame: c.ingame || c.xma });
@@ -1367,6 +1438,7 @@ pub fn install() {
             playlist = %c.source.uri(),
             music_dir = %c.music_dir.display(),
             shuffle = c.shuffle,
+            cabin = c.cabin,
             ingame = c.ingame,
             xma = c.xma,
             xma_contexts = ?c.xma_contexts,
@@ -1425,8 +1497,10 @@ mod tests {
         assert!(!c.enabled && !c.probe && !c.shuffle);
         assert!(c.start_on, "the mode is on when the game starts, once the radio mode is asked for");
         assert!(!c.follow, "the volume is constant by default");
-        assert!(c.ingame, "the folder's music is mixed into the game by default");
-        assert!(c.xma && c.xma_contexts.is_empty(), "the music replaces the station by default, the context guessed");
+        assert!(!c.ingame && !c.xma, "neither way into the game reaches the output: both off by default");
+        assert!(c.xma_contexts.is_empty());
+        assert!(c.cabin, "the car's acoustics are on by default");
+        assert!(!Config::read(env(&[("LARP_RADIO_CABIN", "0")])).cabin);
         assert!(!c.probe_ab, "the probe's A/B phases are never on by themselves");
         assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
         assert_eq!((c.group, c.volume, c.reference_db), (1, 0.7, None));
@@ -1731,8 +1805,8 @@ mod tests {
 
     #[test]
     fn the_mixers_mix_gives_way_to_the_station() {
-        let mut c = Config::read(env(&[("LARP_RADIO_MUSIC", "1")]));
-        assert!(c.ingame && c.xma, "both are on by default");
+        let mut c = Config::read(env(&[("LARP_RADIO_MUSIC", "1"), ("LARP_RADIO_MUSIC_INGAME", "1"), ("LARP_RADIO_MUSIC_XMA", "1")]));
+        assert!(c.ingame && c.xma, "both asked for");
         assert!(!mixes_into(&c, 1, true), "the station wins: the mixer's hook adds nothing");
         c.xma = false;
         assert!(mixes_into(&c, 1, true) && !mixes_into(&c, 2, true), "the mixer's mix, in the radio's group only");
