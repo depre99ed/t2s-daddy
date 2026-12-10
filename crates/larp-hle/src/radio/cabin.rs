@@ -49,6 +49,10 @@ impl Scene {
 pub(crate) struct Params {
     /// Low shelf at [`LOW_SHELF_HZ`], dB.
     low_db: f32,
+    /// Peak at [`LOW_MID_HZ`], dB: below 0, the thinner body of door speakers.
+    low_mid_db: f32,
+    /// Peak at [`PRESENCE_HZ`], dB: the dash tweeters' presence.
+    presence_db: f32,
     /// High shelf at [`HIGH_SHELF_HZ`], dB.
     high_db: f32,
     /// Low-pass cutoff (two second-order sections), Hz.
@@ -59,23 +63,32 @@ pub(crate) struct Params {
     width: f32,
     /// Share of the early reflections.
     wet: f32,
+    /// Where the car is heard from outside: -1 left, 0 ahead or behind, 1 right.
+    pan: f32,
 }
 
-const LOW_SHELF_HZ: f32 = 90.0;
-const HIGH_SHELF_HZ: f32 = 4500.0;
+const LOW_SHELF_HZ: f32 = 100.0;
+const LOW_MID_HZ: f32 = 400.0;
+const PRESENCE_HZ: f32 = 2_000.0;
+const HIGH_SHELF_HZ: f32 = 5_000.0;
 
-/// In the car: the cabin's bass rise, a gentle tilt down, tweeters rolling off near 16 kHz, a
-/// little narrower than the recording (the speakers are around you, not in front), a few early
-/// reflections. 1.5 dB lower to leave room for the bass.
-pub(crate) const CABIN: Params = Params { low_db: 4.0, high_db: -2.5, cut_hz: 16_000.0, level_db: -1.5, width: 0.85, wet: 0.13 };
-/// A door open, the player at it: most of the detail spills out, lower, narrower.
-pub(crate) const DOOR_OPEN: Params = Params { low_db: 1.5, high_db: -4.0, cut_hz: 5_000.0, level_db: -7.0, width: 0.55, wet: 0.07 };
-/// Outside, the doors closed: the body keeps the highs, the bass carries through.
-pub(crate) const OUTSIDE: Params = Params { low_db: 3.0, high_db: -6.0, cut_hz: 650.0, level_db: -15.0, width: 0.25, wet: 0.02 };
+/// In the car: the cabin's bass rise, the thinner body and the presence of car speakers, a tilt
+/// down, tweeters rolling off near 13.5 kHz, narrower than the recording (the speakers are around
+/// you), a few early reflections. 2 dB lower to leave room for the bass.
+pub(crate) const CABIN: Params =
+    Params { low_db: 5.5, low_mid_db: -2.0, presence_db: 2.0, high_db: -4.0, cut_hz: 13_500.0, level_db: -2.0, width: 0.75, wet: 0.18, pan: 0.0 };
+/// A door open, the player at it: much of the detail spills out, lower, narrower.
+pub(crate) const DOOR_OPEN: Params =
+    Params { low_db: 2.0, low_mid_db: -1.0, presence_db: 1.0, high_db: -5.0, cut_hz: 5_000.0, level_db: -7.0, width: 0.45, wet: 0.08, pan: 0.0 };
+/// Outside, the doors closed: the body keeps the highs, the bass carries through; one source.
+pub(crate) const OUTSIDE: Params =
+    Params { low_db: 3.0, low_mid_db: 0.0, presence_db: 0.0, high_db: -6.0, cut_hz: 650.0, level_db: -15.0, width: 0.15, wet: 0.02, pan: 0.0 };
 
 /// Walking away (distance 1): this much lower, and the cutoff this much lower (in octaves).
-const AWAY_DB: f32 = -12.0;
+const AWAY_DB: f32 = -16.0;
 const AWAY_OCTAVES: f32 = 0.5;
+/// Heard from behind, the head takes a little of the highs: the cutoff this much lower.
+const BEHIND_OCTAVES: f32 = 0.4;
 
 /// How fast the parameters glide (time constant): a door's swing.
 const GLIDE_S: f32 = 0.18;
@@ -103,6 +116,9 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 static SCENE: AtomicU32 = AtomicU32::new(Scene::Cabin as u32);
 /// 0 (at the car) to 1 (walked away), as f32 bits.
 static DISTANCE: AtomicU32 = AtomicU32::new(0);
+/// Where the car is heard from (-1 left to 1 right), and how much from behind (0 to 1), f32 bits.
+static PAN: AtomicU32 = AtomicU32::new(0);
+static BEHIND: AtomicU32 = AtomicU32::new(0);
 /// The folder's player is the music's source (the effects only touch it, not Spotify).
 static FOLDER: AtomicBool = AtomicBool::new(false);
 
@@ -115,14 +131,32 @@ pub(crate) fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// Where the music is heard from, and how far the player walked (0 to 1).
-pub(crate) fn set_scene(scene: Scene, distance: f32) {
-    SCENE.store(scene as u32, Ordering::Relaxed);
-    DISTANCE.store(distance.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+/// Where the music is heard from: the scene, how far the player is (0 at the car to 1 walked
+/// away), and, outside, the car's direction (`pan` -1 left to 1 right, `behind` 0 to 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place {
+    pub scene: Scene,
+    pub distance: f32,
+    pub pan: f32,
+    pub behind: f32,
 }
 
-pub(crate) fn scene() -> (Scene, f32) {
-    (Scene::from_code(SCENE.load(Ordering::Relaxed)), f32::from_bits(DISTANCE.load(Ordering::Relaxed)))
+impl Place {
+    pub(crate) fn at(scene: Scene, distance: f32) -> Place {
+        Place { scene, distance, pan: 0.0, behind: 0.0 }
+    }
+}
+
+pub(crate) fn set_place(p: Place) {
+    SCENE.store(p.scene as u32, Ordering::Relaxed);
+    DISTANCE.store(p.distance.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    PAN.store(p.pan.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+    BEHIND.store(p.behind.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+
+pub(crate) fn place() -> Place {
+    let f = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+    Place { scene: Scene::from_code(SCENE.load(Ordering::Relaxed)), distance: f(&DISTANCE), pan: f(&PAN), behind: f(&BEHIND) }
 }
 
 /// The folder's player plays the music (set as the source is chosen).
@@ -135,17 +169,18 @@ pub(crate) fn applies() -> bool {
     enabled() && FOLDER.load(Ordering::Relaxed)
 }
 
-/// The target of a scene at a distance.
-pub(crate) fn target(scene: Scene, distance: f32) -> Params {
-    let mut p = match scene {
+/// The sound of a place.
+pub(crate) fn target(place: Place) -> Params {
+    let mut p = match place.scene {
         Scene::Cabin => CABIN,
         Scene::DoorOpen => DOOR_OPEN,
         Scene::Outside => OUTSIDE,
     };
-    if scene != Scene::Cabin {
-        let d = distance.clamp(0.0, 1.0);
+    if place.scene != Scene::Cabin {
+        let d = place.distance.clamp(0.0, 1.0);
         p.level_db += AWAY_DB * d;
-        p.cut_hz *= (-AWAY_OCTAVES * d).exp2();
+        p.cut_hz *= (-AWAY_OCTAVES * d - BEHIND_OCTAVES * place.behind.clamp(0.0, 1.0)).exp2();
+        p.pan = place.pan.clamp(-1.0, 1.0);
     }
     p
 }
@@ -176,6 +211,14 @@ impl Biquad {
         let w = 2.0 * PI * hz.clamp(20.0, rate * 0.45) / rate;
         let (cos, alpha) = (w.cos(), w.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2));
         self.set([(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0], [1.0 + alpha, -2.0 * cos, 1.0 - alpha]);
+    }
+
+    /// A peak (or dip) of `gain_db` at `hz`, of quality `q`.
+    fn peak(&mut self, rate: f32, hz: f32, q: f32, gain_db: f32) {
+        let a = 10f32.powf(gain_db / 40.0);
+        let w = 2.0 * PI * hz.clamp(20.0, rate * 0.45) / rate;
+        let (cos, alpha) = (w.cos(), w.sin() / (2.0 * q));
+        self.set([1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a]);
     }
 
     /// A shelf of slope 1: `high` for the treble, else the bass.
@@ -214,6 +257,8 @@ pub(crate) struct Cabin {
     /// The parameters now (they glide to the target).
     now: Params,
     low: Biquad,
+    low_mid: Biquad,
+    presence: Biquad,
     high: Biquad,
     cut: [Biquad; 2],
     /// The reflections' delay line (mono, the EQ'd signal) and where it is written.
@@ -239,6 +284,8 @@ impl Cabin {
             rate,
             now: start,
             low: Biquad::default(),
+            low_mid: Biquad::default(),
+            presence: Biquad::default(),
             high: Biquad::default(),
             cut: [Biquad::default(); 2],
             line: vec![0.0; size],
@@ -255,6 +302,8 @@ impl Cabin {
     fn design(&mut self) {
         let p = self.now;
         self.low.shelf(self.rate, LOW_SHELF_HZ, p.low_db, false);
+        self.low_mid.peak(self.rate, LOW_MID_HZ, 1.0, p.low_mid_db);
+        self.presence.peak(self.rate, PRESENCE_HZ, 0.9, p.presence_db);
         self.high.shelf(self.rate, HIGH_SHELF_HZ, p.high_db, true);
         for s in &mut self.cut {
             s.low_pass(self.rate, p.cut_hz);
@@ -273,6 +322,9 @@ impl Cabin {
         n.level_db = lerp(n.level_db, to.level_db);
         n.width = lerp(n.width, to.width);
         n.wet = lerp(n.wet, to.wet);
+        n.low_mid_db = lerp(n.low_mid_db, to.low_mid_db);
+        n.presence_db = lerp(n.presence_db, to.presence_db);
+        n.pan = lerp(n.pan, to.pan);
     }
 
     /// The sound now (for the tests).
@@ -296,6 +348,8 @@ impl Cabin {
             let mut y = [0f32; 2];
             for c in 0..2 {
                 let mut v = self.low.run(c, f[c]);
+                v = self.low_mid.run(c, v);
+                v = self.presence.run(c, v);
                 v = self.high.run(c, v);
                 v = self.cut[0].run(c, v);
                 y[c] = self.cut[1].run(c, v);
@@ -303,7 +357,11 @@ impl Cabin {
             // The width (mid / side).
             let mid = 0.5 * (y[0] + y[1]);
             let side = 0.5 * (y[0] - y[1]) * p.width;
-            let (l, r) = (mid + side, mid - side);
+            // Outside, the car is one source: its middle goes where the car is (equal power,
+            // the same loudness straight ahead as before).
+            let angle = (p.pan.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
+            let (to_left, to_right) = (std::f32::consts::SQRT_2 * angle.cos(), std::f32::consts::SQRT_2 * angle.sin());
+            let (l, r) = (mid * to_left + side, mid * to_right - side);
             // The early reflections, from the EQ'd mono, darker than the direct sound.
             self.line[self.at] = mid;
             let mut wet = [0f32; 2];
@@ -347,11 +405,12 @@ mod tests {
 
     #[test]
     fn the_cabin_only_colours_the_sound() {
-        // No telephone band: within a few dB of the direct sound from 60 Hz to 10 kHz.
+        // No telephone band (that would be 20 dB and more): within 8 dB of the direct sound from
+        // 60 Hz to 10 kHz.
         let mid = gain_db(CABIN, 1_000.0);
         for hz in [60.0, 200.0, 3_000.0, 10_000.0] {
             let d = gain_db(CABIN, hz) - mid;
-            assert!(d.abs() < 6.0, "{hz} Hz: {d:.1} dB from 1 kHz");
+            assert!(d.abs() < 8.0, "{hz} Hz: {d:.1} dB from 1 kHz");
         }
         // The bass rises, the treble tilts down.
         assert!(gain_db(CABIN, 50.0) > mid + 1.5);
@@ -370,12 +429,12 @@ mod tests {
 
     #[test]
     fn walking_away_is_lower_and_darker() {
-        let near = target(Scene::Outside, 0.0);
-        let far = target(Scene::Outside, 1.0);
+        let near = target(Place::at(Scene::Outside, 0.0));
+        let far = target(Place::at(Scene::Outside, 1.0));
         assert!(far.level_db < near.level_db - 10.0);
         assert!(far.cut_hz < near.cut_hz);
         // The distance does not touch the cabin.
-        assert_eq!(target(Scene::Cabin, 1.0), CABIN);
+        assert_eq!(target(Place { pan: 1.0, ..Place::at(Scene::Cabin, 1.0) }), CABIN);
     }
 
     #[test]
@@ -443,9 +502,9 @@ mod tests {
             let to = if t < 10.0 {
                 CABIN
             } else if t < 10.9 {
-                target(Scene::DoorOpen, 0.0)
+                target(Place::at(Scene::DoorOpen, 0.0))
             } else {
-                target(Scene::Outside, ((t - 11.5) / 3.5).clamp(0.0, 1.0))
+                target(Place { pan: 0.8, ..Place::at(Scene::Outside, ((t - 11.5) / 5.5).clamp(0.0, 1.0)) })
             };
             cabin.process(chunk, to);
         }
@@ -454,10 +513,29 @@ mod tests {
     }
 
     #[test]
-    fn the_shared_scene_reads_back() {
-        set_scene(Scene::Outside, 0.4);
-        assert_eq!(scene(), (Scene::Outside, 0.4));
-        set_scene(Scene::Cabin, 3.0);
-        assert_eq!(scene(), (Scene::Cabin, 1.0));
+    fn the_shared_place_reads_back() {
+        let p = Place { scene: Scene::Outside, distance: 0.4, pan: -0.5, behind: 0.25 };
+        set_place(p);
+        assert_eq!(place(), p);
+        set_place(Place { pan: 7.0, ..Place::at(Scene::Cabin, 3.0) });
+        assert_eq!(place(), Place { scene: Scene::Cabin, distance: 1.0, pan: 1.0, behind: 0.0 });
+    }
+
+    #[test]
+    fn outside_the_car_is_heard_from_its_side() {
+        // The car on the right: the right channel is louder, by a lot; straight ahead: even.
+        let level = |pan: f32| {
+            let to = target(Place { pan, ..Place::at(Scene::Outside, 0.0) });
+            let mut c = Cabin::new(RATE, to);
+            let mut s = sine(200.0, 24_000);
+            c.process(&mut s, to);
+            let rms = |ch: usize| (s[12_000..].iter().map(|f| f[ch] * f[ch]).sum::<f32>() / 12_000.0).sqrt();
+            20.0 * (rms(1) / rms(0)).log10()
+        };
+        assert!(level(1.0) > 15.0, "right: {:.1} dB", level(1.0));
+        assert!(level(-1.0) < -15.0);
+        assert!(level(0.0).abs() < 0.5);
+        // The cabin is never panned.
+        assert_eq!(target(Place { pan: 1.0, ..Place::at(Scene::Cabin, 0.0) }).pan, 0.0);
     }
 }

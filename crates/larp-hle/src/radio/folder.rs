@@ -602,8 +602,10 @@ mod os {
             let mut current_gain = 0f32;
             let mut frames = vec![[0f32; 2]; size as usize];
             // The car's acoustics (`cabin.rs`), at the output's rate, starting where the scene is.
-            let (scene, distance) = crate::radio::cabin::scene();
-            let mut acoustics = crate::radio::cabin::Cabin::new(rate, crate::radio::cabin::target(scene, distance));
+            let mut acoustics = crate::radio::cabin::Cabin::new(rate, crate::radio::cabin::target(crate::radio::cabin::place()));
+            // A track that starts comes in over a few milliseconds (no click at a skip).
+            let ramp_len = ((rate * 0.03) as usize).max(1);
+            let mut ramp = ramp_len;
             loop {
                 // The commands: wait for one while there is nothing to play.
                 // While it plays it wakes 50 times a second to keep about 120 ms in the output.
@@ -628,6 +630,7 @@ mod os {
                 // The file to play.
                 if track.is_none() {
                     track = open_current(&files, &mut order, &name);
+                    ramp = 0;
                 }
                 let Some(current) = track.as_mut() else {
                     // Nothing can be played: wait for a command.
@@ -649,9 +652,17 @@ mod os {
                 if got == 0 {
                     continue;
                 }
+                for f in frames[..got].iter_mut() {
+                    if ramp >= ramp_len {
+                        break;
+                    }
+                    let g = (ramp as f32 / ramp_len as f32).powi(2);
+                    f[0] *= g;
+                    f[1] *= g;
+                    ramp += 1;
+                }
                 if crate::radio::cabin::enabled() {
-                    let (scene, distance) = crate::radio::cabin::scene();
-                    acoustics.process(&mut frames[..got], crate::radio::cabin::target(scene, distance));
+                    acoustics.process(&mut frames[..got], crate::radio::cabin::target(crate::radio::cabin::place()));
                 }
                 let target = f32::from_bits(gain.load(Ordering::Relaxed));
                 let data = render.GetBuffer(got as u32)? as *mut f32;

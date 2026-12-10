@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-/// The music fades in over this long (the game's own radio does not start with a bang).
-pub(crate) const FADE_IN: Duration = Duration::from_millis(1200);
+/// The music fades in over this long: a car radio that comes on, not a slow swell.
+pub(crate) const FADE_IN: Duration = Duration::from_millis(600);
 /// And out over this long, then the app is paused.
 pub(crate) const FADE_OUT: Duration = Duration::from_millis(500);
 
@@ -129,7 +129,7 @@ mod tests {
             steps += 1;
             assert!(steps < 1000);
         }
-        assert!((99..=101).contains(&steps), "1.2 s at 12 ms: {steps}");
+        assert!((49..=51).contains(&steps), "0.6 s at 12 ms: {steps}");
         assert_eq!(f.gain(), 1.0);
     }
 

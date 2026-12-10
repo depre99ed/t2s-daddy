@@ -364,6 +364,46 @@ pub struct Camera {
 
 static CAMERA_SOURCE: OnceLock<fn() -> Option<Camera>> = OnceLock::new();
 
+/// Where the title's camera is and where it looks, as the radio's car acoustics hear from it
+/// (`larp_hle::radio`): read at each upscaler dispatch, with or without frame generation, once
+/// [`want_listener`] was called.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Listener {
+    pub position: [f32; 3],
+    pub right: [f32; 3],
+    pub forward: [f32; 3],
+}
+
+static LISTENER_WANTED: AtomicBool = AtomicBool::new(false);
+static LISTENER: Mutex<Option<(Listener, Instant)>> = Mutex::new(None);
+
+/// The camera is read at each upscaler dispatch from now on (a few reads of the title's memory).
+pub fn want_listener() {
+    LISTENER_WANTED.store(true, Relaxed);
+}
+
+/// The camera last read, and how long ago.
+pub fn listener() -> Option<(Listener, Duration)> {
+    let held = LISTENER.lock().unwrap_or_else(|e| e.into_inner());
+    held.map(|(l, at)| (l, at.elapsed()))
+}
+
+/// The camera of a dispatch, kept for [`listener`] when it is sound (never waits for the lock).
+fn note_listener(camera: &Camera) {
+    let m = camera.matrix;
+    let (right, back, position) = ([m[0][0], m[0][1], m[0][2]], [m[2][0], m[2][1], m[2][2]], [m[3][0], m[3][1], m[3][2]]);
+    let length = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    let sound = right.iter().chain(&back).chain(&position).all(|v| v.is_finite())
+        && (length(right) - 1.0).abs() < 0.05
+        && (length(back) - 1.0).abs() < 0.05;
+    if !sound {
+        return;
+    }
+    if let Ok(mut held) = LISTENER.try_lock() {
+        *held = Some((Listener { position, right, forward: back.map(|v| -v) }, Instant::now()));
+    }
+}
+
 /// Sets what reads the title's camera on the thread that records its
 /// upscaler dispatch. Without one no frame is generated.
 pub fn set_camera_source(source: fn() -> Option<Camera>) {
@@ -880,6 +920,12 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
+    // The radio's listener: read even when no frame is generated.
+    if LISTENER_WANTED.load(Relaxed)
+        && let Some(camera) = CAMERA_SOURCE.get().and_then(|read| read())
+    {
+        note_listener(&camera);
+    }
     // Streamline's frame generation (`crate::slfg`) tags the same copies.
     if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) {
         return;

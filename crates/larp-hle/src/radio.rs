@@ -85,7 +85,14 @@ const TICK: Duration = Duration::from_millis(50);
 /// Once the player gets out with the folder's music playing, it is heard from outside the car
 /// this long (`cabin.rs`), then fades out and pauses; a door is open for [`DOOR`] of it, and the
 /// player is taken to walk away from [`AWAY_FROM`] on.
-const LINGER: Duration = Duration::from_millis(5_000);
+const LINGER: Duration = Duration::from_millis(7_000);
+/// Once out, the car is placed from the camera this long after (the camera has settled on the
+/// player at the door): this far ahead of it. Then the music is heard from it, as far as the
+/// camera goes, [`NEAR_M`] being next to it and [`FAR_M`] walked away.
+const PLACE_CAR_AFTER: Duration = Duration::from_millis(350);
+const CAR_AHEAD_M: f32 = 2.5;
+const NEAR_M: f32 = 3.0;
+const FAR_M: f32 = 25.0;
 const DOOR: Duration = Duration::from_millis(900);
 const AWAY_FROM: Duration = Duration::from_millis(1_500);
 /// How long the mode's notice shows.
@@ -828,6 +835,8 @@ struct Core {
     in_at: Option<Instant>,
     /// The car's acoustics last set (for the probe's line).
     scene_last: Option<cabin::Scene>,
+    /// Where the car was left, in the world (from the camera, once out).
+    car: Option<[f32; 3]>,
     last_tick: Option<Instant>,
     /// The pad gestures: mode, next, previous.
     pads: [Presses; 3],
@@ -867,6 +876,7 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> R {
         out_at: None,
         in_at: None,
         scene_last: None,
+        car: None,
         last_tick: None,
         pads: Default::default(),
         keys_down: [false; 3],
@@ -1293,7 +1303,10 @@ pub(crate) fn tick() {
         // for a while (`cabin.rs`). A pause, the map, a cut scene or the game in the background
         // stop it at once, as before.
         match moved {
-            Some(false) if block == Some("out of vehicle") && core.playing && c.cabin && cabin::applies() => core.out_at = Some(now),
+            Some(false) if block == Some("out of vehicle") && core.playing && c.cabin && cabin::applies() => {
+                core.out_at = Some(now);
+                core.car = None;
+            }
             Some(false) => core.out_at = None,
             Some(true) => core.in_at = Some(now),
             None => {}
@@ -1332,12 +1345,26 @@ pub(crate) fn tick() {
             core.out_at = None;
         }
         let want = core.mode && ((in_car && engine_on) || lingering);
-        let (scene, distance) = acoustics(now, in_car, core.in_at, core.out_at);
-        cabin::set_scene(scene, distance);
-        if c.probe && core.scene_last != Some(scene) {
-            tracing::info!("radio probe: car acoustics {scene:?} (distance {distance:.2}, effects {})", if cabin::applies() { "on" } else { "off" });
+        let listener = crate::dlssfg::listener().filter(|(_, age)| *age < Duration::from_secs(1)).map(|(l, _)| l);
+        if let (Some(out), None, Some(l)) = (core.out_at, core.car, listener)
+            && now.saturating_duration_since(out) >= PLACE_CAR_AFTER
+        {
+            core.car = Some([0, 1, 2].map(|i| l.position[i] + l.forward[i] * CAR_AHEAD_M));
         }
-        core.scene_last = Some(scene);
+        let place = acoustics(now, in_car, core.in_at, core.out_at, core.car.zip(listener));
+        cabin::set_place(place);
+        if c.probe && core.scene_last != Some(place.scene) {
+            tracing::info!(
+                "radio probe: car acoustics {:?} (distance {:.2}, pan {:.2}, behind {:.2}, car {}, effects {})",
+                place.scene,
+                place.distance,
+                place.pan,
+                place.behind,
+                if core.car.is_some() { "placed" } else { "not placed" },
+                if cabin::applies() { "on" } else { "off" }
+            );
+        }
+        core.scene_last = Some(place.scene);
         let block = block.or(if in_car && !engine_on { Some("engine off") } else { None });
         if !core.mode {
             core.last_block = "mode off";
@@ -1405,20 +1432,39 @@ pub(crate) fn tick() {
 }
 
 /// Where the music is heard from: in the car (a door open for [`DOOR`] after getting in), or
-/// outside after getting out (a door open, then closed, then walking away from [`AWAY_FROM`]).
-fn acoustics(now: Instant, in_car: bool, in_at: Option<Instant>, out_at: Option<Instant>) -> (cabin::Scene, f32) {
+/// outside after getting out (a door open, then closed), from where the car was left when the
+/// camera placed it (`car`, with the camera now), else walking away from [`AWAY_FROM`] on. On foot
+/// with no music lingering, outside and far: the fade out that ends the music stays quiet.
+fn acoustics(
+    now: Instant,
+    in_car: bool,
+    in_at: Option<Instant>,
+    out_at: Option<Instant>,
+    car: Option<([f32; 3], crate::dlssfg::Listener)>,
+) -> cabin::Place {
+    use cabin::{Place, Scene};
     let since = |t: Instant| now.saturating_duration_since(t);
     if in_car {
         let door = in_at.is_some_and(|t| since(t) < DOOR);
-        return (if door { cabin::Scene::DoorOpen } else { cabin::Scene::Cabin }, 0.0);
+        return Place::at(if door { Scene::DoorOpen } else { Scene::Cabin }, 0.0);
     }
-    match out_at {
-        Some(t) if since(t) < DOOR => (cabin::Scene::DoorOpen, 0.0),
-        Some(t) => {
-            let away = (since(t).as_secs_f32() - AWAY_FROM.as_secs_f32()) / (LINGER - AWAY_FROM).as_secs_f32();
-            (cabin::Scene::Outside, away.clamp(0.0, 1.0))
+    let Some(t) = out_at else { return Place::at(Scene::Outside, 1.0) };
+    let scene = if since(t) < DOOR { Scene::DoorOpen } else { Scene::Outside };
+    match car {
+        Some((at, l)) => {
+            let v = [0, 1, 2].map(|i| at[i] - l.position[i]);
+            let metres = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if metres < 0.5 {
+                return Place::at(scene, 0.0);
+            }
+            let dot = |a: [f32; 3]| (a[0] * v[0] + a[1] * v[1] + a[2] * v[2]) / metres;
+            let distance = (metres / NEAR_M).max(1.0).log2() / (FAR_M / NEAR_M).log2();
+            Place { scene, distance: distance.clamp(0.0, 1.0), pan: dot(l.right), behind: (-dot(l.forward)).max(0.0) }
         }
-        None => (cabin::Scene::Cabin, 0.0),
+        None => {
+            let away = (since(t).as_secs_f32() - AWAY_FROM.as_secs_f32()) / (LINGER - AWAY_FROM).as_secs_f32();
+            Place::at(scene, away.clamp(0.0, 1.0))
+        }
     }
 }
 
@@ -1430,6 +1476,10 @@ pub fn install() {
         return;
     }
     cabin::set_enabled(c.cabin);
+    if c.enabled && c.cabin {
+        // Where the camera is, for the music heard from the car once out (`cabin.rs`).
+        crate::dlssfg::want_listener();
+    }
     if c.enabled {
         // The folder's player keeps a ring for either way into the game: the mixer's hook or the station.
         spotify::start(Settings { volume: c.volume, kind: c.kind, music_dir: c.music_dir.clone(), shuffle: c.shuffle, title: c.title, ingame: c.ingame || c.xma });
@@ -1864,5 +1914,34 @@ mod tests {
         // It is over: the base volume again.
         let after = (0..40).map(|_| d.step(0.05, -50.0)).last().unwrap();
         assert_eq!(fader::volume(base, 1.0, duck::share(after)), base);
+    }
+
+    #[test]
+    fn the_music_heard_from_outside_ends_quiet_and_comes_from_the_car() {
+        use cabin::Scene;
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // On foot with nothing lingering (the linger is over, the music fades out): outside and
+        // far, never the cabin's full sound (the spike before the music stopped).
+        let p = acoustics(at(9_000), false, None, None, None);
+        assert_eq!((p.scene, p.distance), (Scene::Outside, 1.0));
+        // Just out: a door open, then closed.
+        assert_eq!(acoustics(at(500), false, None, Some(t0), None).scene, Scene::DoorOpen);
+        assert_eq!(acoustics(at(2_000), false, None, Some(t0), None).scene, Scene::Outside);
+        // Without the camera: walking away with the time.
+        let early = acoustics(at(2_000), false, None, Some(t0), None).distance;
+        let late = acoustics(at(6_500), false, None, Some(t0), None).distance;
+        assert!(late > early + 0.5, "{early} -> {late}");
+        // With it: the car 4 m to the camera's right is heard on the right, near.
+        let l = crate::dlssfg::Listener { position: [0.0, 0.0, 0.0], right: [1.0, 0.0, 0.0], forward: [0.0, 1.0, 0.0] };
+        let p = acoustics(at(2_000), false, None, Some(t0), Some(([4.0, 0.0, 0.0], l)));
+        assert!(p.pan > 0.95 && p.behind == 0.0 && p.distance < 0.2, "{p:?}");
+        // 30 m behind: far, from behind, in the middle.
+        let p = acoustics(at(2_000), false, None, Some(t0), Some(([0.0, -30.0, 0.0], l)));
+        assert!(p.distance == 1.0 && p.behind > 0.95 && p.pan.abs() < 0.05, "{p:?}");
+        // In the car: the door, then the cabin, never panned.
+        assert_eq!(acoustics(at(300), true, Some(t0), None, None).scene, Scene::DoorOpen);
+        let p = acoustics(at(2_000), true, Some(t0), None, Some(([4.0, 0.0, 0.0], l)));
+        assert_eq!((p.scene, p.pan), (Scene::Cabin, 0.0));
     }
 }
