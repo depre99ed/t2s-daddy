@@ -390,6 +390,47 @@ pub fn vehicle_floats(entity: u64, count: usize) -> Option<Vec<f32>> {
     }
 }
 
+/// Whether `len` bytes at `at` lie in one committed, readable region of this process (so that
+/// reading them cannot fault, nor commit a reserved page of the layer's pools).
+fn readable(at: u64, len: u64) -> bool {
+    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
+    if !ptr_ok(at) {
+        return false;
+    }
+    // SAFETY: MEMORY_BASIC_INFORMATION is plain data.
+    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: queries this process's own address space into `info`.
+    let known = unsafe { VirtualQuery(at as *const core::ffi::c_void, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } != 0;
+    known
+        && info.State == MEM_COMMIT
+        && info.Protect != 0
+        && info.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
+        && at + len <= info.BaseAddress as u64 + info.RegionSize as u64
+}
+
+/// The first `count` floats behind each of the first `slots` 8-byte words of a vehicle's entity
+/// that point at readable memory (`None` for the others): where the entity may keep its
+/// position, in an object of its own. For the radio's search of the car's position.
+pub fn vehicle_linked_floats(entity: u64, slots: usize, count: usize) -> Vec<Option<Vec<f32>>> {
+    if !ptr_ok(entity) || count > 256 || slots > 128 {
+        return Vec::new();
+    }
+    (0..slots)
+        .map(|j| {
+            // SAFETY: the entity is a live vehicle (checked by the caller's `vehicle_floats`), far
+            // larger than 1 KiB; the word it holds is only followed when the memory it points at
+            // is committed and readable for the whole read.
+            unsafe {
+                let target = ((entity + 8 * j as u64) as *const u64).read_unaligned();
+                if !readable(target, 4 * count as u64) {
+                    return None;
+                }
+                Some((0..count).map(|i| ((target + 4 * i as u64) as *const f32).read_unaligned()).collect())
+            }
+        })
+        .collect()
+}
+
 /// The title is in play now (no front end, pause or map, and a local player): a seat of `None`
 /// is then the player on foot, not a pause. `false` when the build is not known (nothing read).
 pub fn in_play_now() -> bool {

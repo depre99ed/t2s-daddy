@@ -1384,15 +1384,25 @@ pub(crate) fn tick() {
         // In the car, where it is: once the place of its position in the entity is known (found
         // while driving), read at each tick.
         if c.cabin && in_car {
-            let floats = crate::vehicle::vehicle_entity().and_then(|v| crate::vehicle::vehicle_floats(v, carpos::FLOATS));
-            if let Some(floats) = floats {
+            let entity = crate::vehicle::vehicle_entity();
+            let floats = entity.and_then(|v| crate::vehicle::vehicle_floats(v, carpos::FLOATS));
+            if let (Some(v), Some(floats)) = (entity, floats) {
+                // The entity, then the objects its first words point at (read only where the
+                // memory is committed and readable).
+                let linked = if core.finder.needs_links() { crate::vehicle::vehicle_linked_floats(v, carpos::LINKS, carpos::FLOATS) } else { Vec::new() };
+                let mut sources: Vec<Option<&[f32]>> = Vec::with_capacity(carpos::SOURCES);
+                sources.push(Some(&floats));
+                sources.extend(linked.iter().map(|o| o.as_deref()));
                 if let Some(l) = listener
-                    && let Some(i) = core.finder.look(&floats, l.position)
+                    && core.finder.look(&sources, l.position)
                 {
-                    tracing::info!("radio music: the car's position found in its entity (+{:#x}); the music is heard from it once out", 4 * i);
+                    tracing::info!(
+                        "radio music: the car's position found ({}); the music is heard from it once out",
+                        core.finder.found_name().unwrap_or_default()
+                    );
                 }
-                core.car_seen = core.finder.position(&floats);
-                if core.finder.found().is_none() && core.finder_said.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(15)) {
+                core.car_seen = core.finder.position(&sources);
+                if !core.finder.found() && core.finder_said.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(15)) {
                     core.finder_said = Some(now);
                     tracing::info!("radio music: the car's position not found yet ({}; camera {})", core.finder.report(), if listener.is_some() { "read" } else { "not read" });
                 }
