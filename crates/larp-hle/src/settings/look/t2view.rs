@@ -91,7 +91,7 @@ fn icon_of(name: &str) -> Icon {
 }
 
 /// The values of a row are short enough to sit side by side as a segmented control.
-fn short_values(values: &[String]) -> bool {
+pub(super) fn short_values(values: &[String]) -> bool {
     (2..=5).contains(&values.len()) && values.iter().all(|v| !v.is_empty() && v.chars().count() <= 13)
 }
 
@@ -272,8 +272,8 @@ fn menu_view(s: &State) -> MenuView {
             (Key::Reset, t("t2.hint.default").to_owned()),
         ]
     } else if matches!(item, Some(Item::StripColour(_))) && s.menu.look.pad && choosing.is_none() {
+        // (A pad changes the colour with left and right; A does nothing here.)
         vec![
-            (Key::Confirm, t("t2.hint.select").to_owned()),
             (Key::Back, t("t2.hint.close").to_owned()),
             (Key::Reset, t("t2.hint.default").to_owned()),
         ]
@@ -296,6 +296,15 @@ fn menu_view(s: &State) -> MenuView {
     } else if matches!(item, Some(Item::Bind(_))) {
         vec![
             (Key::Confirm, t("t2.hint.rebind").to_owned()),
+            (Key::Back, t("t2.hint.close").to_owned()),
+            (Key::Reset, t("t2.hint.default").to_owned()),
+            (Key::ResetAll, t("look.foot.reset_all").to_owned()),
+        ]
+    } else if item.is_some_and(|i| {
+        values_of(s, &i).is_some_and(|(n, _)| n > 2) && !matches!(i, Item::Start(k) if super::super::extra::STARTS[k].key == "graphics_preset")
+    }) {
+        // A row of several values: left and right change it, A does nothing there.
+        vec![
             (Key::Back, t("t2.hint.close").to_owned()),
             (Key::Reset, t("t2.hint.default").to_owned()),
             (Key::ResetAll, t("look.foot.reset_all").to_owned()),

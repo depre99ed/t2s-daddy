@@ -450,8 +450,90 @@ fn set_to(s: &mut State, item: Item, to: usize) {
     }
 }
 
+/// The directions of a press made one: up and down together, or left and right together, cancel;
+/// a vertical and a horizontal one together (a stick aslant) are none, so that a press meant to
+/// move between rows never changes a value, nor the other way round.
+fn one_direction(act: u32) -> u32 {
+    let vertical = (act & UP != 0) != (act & DOWN != 0);
+    let horizontal = (act & LEFT != 0) != (act & RIGHT != 0);
+    let keep = if vertical && horizontal { 0 } else { (if vertical { act & (UP | DOWN) } else { 0 }) | (if horizontal { act & (LEFT | RIGHT) } else { 0 }) };
+    (act & !(UP | DOWN | LEFT | RIGHT)) | keep
+}
+
+/// The runs of profiles drawn as one segmented control (2 to 5 side by side with short names):
+/// the first row of each and how many rows it has.
+fn profile_runs(list: &[Item]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < list.len() {
+        if matches!(list[i], Item::Profile(_)) {
+            let mut j = i;
+            while j < list.len() && matches!(list[j], Item::Profile(_)) {
+                j += 1;
+            }
+            let names: Vec<String> = super::profiles::with(|all| {
+                list[i..j].iter().filter_map(|it| if let Item::Profile(k) = it { all.get(*k).map(|p| p.label()) } else { None }).collect()
+            });
+            if names.len() == j - i && t2view::short_values(&names) {
+                runs.push((i, j - i));
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    runs
+}
+
+/// Per row of the tab picked: whether it is greyed out (up and down pass over it).
+fn disabled_rows(s: &State, count: usize) -> Vec<bool> {
+    let mut out: Vec<bool> = view(s)
+        .lines
+        .iter()
+        .filter_map(|l| match l {
+            Line::Row { dim, .. } => Some(*dim),
+            Line::Heading => None,
+        })
+        .collect();
+    out.resize(count, false);
+    out
+}
+
+/// The row up or down from `at` in a list of `len` rows, round the ends: the rows of a run (see
+/// [`profile_runs`]) count as one, entered on the row `landing(first, count)` says; the rows
+/// `skip` marks are passed over unless they all are. Left alone when nothing else can be picked.
+fn step_row(len: usize, at: usize, down: bool, runs: &[(usize, usize)], skip: &[bool], landing: &dyn Fn(usize, usize) -> usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let run_of = |r: usize| runs.iter().copied().find(|&(a, n)| (a..a + n).contains(&r));
+    let skipping = skip.iter().take(len).any(|&d| !d);
+    let next = |r: usize| if down { (run_of(r).map_or(r, |(a, n)| a + n - 1) + 1) % len } else { (run_of(r).map_or(r, |(a, _)| a) + len - 1) % len };
+    let mut r = at;
+    for _ in 0..len {
+        r = next(r);
+        if !(skipping && skip.get(r).copied().unwrap_or(false)) {
+            return run_of(r).map_or(r, |(a, n)| landing(a, n));
+        }
+    }
+    at
+}
+
+/// When the shader heap was last asked of Windows (it asks for the Administrator's rights).
+static HEAP_ASKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// A new ask of the heap is allowed (a key held down or a refusal must not ask again and again).
+fn heap_ask_allowed() -> bool {
+    HEAP_ASKED.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|at| at.elapsed() > std::time::Duration::from_secs(3))
+}
+
+fn heap_asked_now() {
+    *HEAP_ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+}
+
 /// The new look's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
+    let act = one_direction(act);
     // A press of the keys or the pad: the list follows the row picked again.
     s.menu.look.scroll = None;
     let tabs = tabs(s);
@@ -503,9 +585,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             s.menu.look.choosing = None;
             return;
         };
-        if act & UP != 0 {
+        // (The keys and the pad no longer open this list: the values are changed with left and right.
+        // Only a left over list is closed or answered here, and up or down never change a value.)
+        if act & LEFT != 0 {
             s.menu.look.choosing = Some((k + n - 1) % n);
-        } else if act & DOWN != 0 {
+        } else if act & RIGHT != 0 {
             s.menu.look.choosing = Some((k + 1) % n);
         } else if act & CONFIRM != 0 {
             s.menu.look.choosing = None;
@@ -515,10 +599,25 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         }
         return;
     }
-    if act & UP != 0 {
-        s.menu.look.row[tab] = (at + list.len() - 1) % list.len();
-    } else if act & DOWN != 0 {
-        s.menu.look.row[tab] = (at + 1) % list.len();
+    if act & (UP | DOWN) != 0 {
+        let runs = profile_runs(&list);
+        let disabled = disabled_rows(s, list.len());
+        let active = |first: usize, count: usize| {
+            (first..first + count)
+                .find(|&r| matches!(list[r], Item::Profile(i) if super::profiles::with(|all| all.get(i).is_some_and(|p| super::profiles::active(s, p)))))
+                .unwrap_or(first)
+        };
+        s.menu.look.row[tab] = step_row(list.len(), at, act & DOWN != 0, &runs, &disabled, &active);
+    } else if act & (LEFT | RIGHT) != 0 && let Some(run) = profile_runs(&list).into_iter().find(|&(a, n)| (a..a + n).contains(&at)) {
+        // The profiles side by side are one control: left and right go to the one before or after
+        // and apply it (no wrap, so a direction held stops at the end).
+        let to = if act & LEFT != 0 { at.max(run.0 + 1) - 1 } else { (at + 1).min(run.0 + run.1 - 1) };
+        if to != at
+            && let Item::Profile(i) = list[to]
+        {
+            s.menu.look.row[tab] = to;
+            s.menu.note = Some(super::profiles::apply(s, i));
+        }
     } else if act & PREV_PAGE != 0 {
         s.menu.look.tab = (tab + n - 1) % n;
     } else if act & NEXT_PAGE != 0 {
@@ -534,10 +633,14 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         s.menu.typing = Some(strip::Typing { colour: Some(c), digits: String::new() });
         s.menu.note = Some(t("look.strip.typing").to_owned());
     } else if act & CONFIRM != 0
-        && let Some((n, now)) = list.get(at).and_then(|i| values_of(s, i))
+        && act & (LEFT | RIGHT | RESET) == 0
+        && let Some(item) = list.get(at)
+        && let Some((n, _)) = values_of(s, item)
         && n > 2
+        && !matches!(*item, Item::Start(i) if super::extra::STARTS[i].key == "graphics_preset")
     {
-        s.menu.look.choosing = Some(now);
+        // A row of several values is changed with left and right: A leaves it as it is (it is
+        // for the switches and the buttons).
     } else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0 {
         let back = act & LEFT != 0;
         match list.get(at) {
@@ -634,7 +737,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
             }
             Some(&Item::Profile(i)) => {
-                if act & (CONFIRM | RIGHT) != 0 {
+                // A button: only A (or Enter, or a click) applies it; left and right are the
+                // segmented control's own, taken above.
+                if act & CONFIRM != 0 {
                     s.menu.note = Some(super::profiles::apply(s, i));
                 }
             }
@@ -665,16 +770,27 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0));
             }
             Some(Item::Heap) => {
-                if act & RESET == 0 {
+                // Left goes to the smaller size, right to the larger (no wrap), A to the other one.
+                // Windows asks for the Administrator's rights each time: a key held down or a
+                // refusal does not ask again for a few seconds.
+                if act & RESET == 0 && heap_ask_allowed() {
                     let now = super::extra::asked().or(super::extra::heap().flatten());
-                    let to = match now {
-                        Some(1024) if !back => 2048,
-                        Some(2048) if back => 1024,
-                        Some(mb @ (1024 | 2048)) => mb,
-                        _ => if back { 2048 } else { 1024 },
+                    let (first, last) = (super::extra::HEAPS[0], super::extra::HEAPS[super::extra::HEAPS.len() - 1]);
+                    let to = if act & CONFIRM != 0 {
+                        if now == Some(first) { last } else { first }
+                    } else if back {
+                        first
+                    } else if now.is_none() {
+                        first
+                    } else {
+                        last
                     };
-                    if Some(to) != now && !super::extra::set_heap(to) {
-                        s.menu.note = Some(t("look.heap.refused").to_owned());
+                    if Some(to) != now {
+                        let done = super::extra::set_heap(to);
+                        heap_asked_now();
+                        if !done {
+                            s.menu.note = Some(t("look.heap.refused").to_owned());
+                        }
                     }
                 }
             }
@@ -2123,6 +2239,129 @@ mod tests {
         assert_eq!(size(), Size::Small, "and shows it again");
         assert_eq!(press_act(shown, super::super::pointer::Button::Left), CONFIRM);
         assert_eq!(press_act(shown, super::super::pointer::Button::Right), 0, "a right click leaves it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    /// Which direction a press is: never a vertical and a horizontal one at once.
+    #[test]
+    fn a_press_has_one_direction() {
+        assert_eq!(one_direction(UP), UP);
+        assert_eq!(one_direction(LEFT | CONFIRM), LEFT | CONFIRM);
+        assert_eq!(one_direction(UP | LEFT), 0, "a stick aslant is none");
+        assert_eq!(one_direction(DOWN | RIGHT | NEXT_PAGE), NEXT_PAGE);
+        assert_eq!(one_direction(UP | DOWN), 0);
+        assert_eq!(one_direction(LEFT | RIGHT), 0);
+    }
+
+    /// Up and down go round the rows, a run of profiles counts as one row (entered on the one
+    /// `landing` says), and the greyed out rows are passed over unless all are.
+    #[test]
+    fn up_and_down_step_over_runs_and_greyed_rows() {
+        let landing = |first: usize, _count: usize| first + 1;
+        // Rows: 0, 1 and 2 (a run), 3 (greyed), 4.
+        let runs = [(0, 3)];
+        let skip = [false, false, false, true, false];
+        assert_eq!(step_row(5, 4, true, &runs, &skip, &landing), 1, "down from the last: round to the run");
+        assert_eq!(step_row(5, 1, true, &runs, &skip, &landing), 4, "down from the run: past the greyed row");
+        assert_eq!(step_row(5, 2, false, &runs, &skip, &landing), 4, "up from the run: round, past nothing");
+        assert_eq!(step_row(5, 4, false, &runs, &skip, &landing), 1, "up from the last: past the greyed row, into the run");
+        let all = [true; 5];
+        assert_eq!(step_row(5, 4, true, &[], &all, &landing), 0, "all greyed: they are all reachable");
+        assert_eq!(step_row(1, 0, true, &[], &[false], &landing), 0);
+    }
+
+    /// Up and down only move the cursor, on every kind of row of every tab: no value changes, and
+    /// each tab keeps its own row. Left, right and A are never pressed on the rows that start a
+    /// program, open a dialog or write a file.
+    #[test]
+    fn up_and_down_never_change_a_value() {
+        let (mut s, dir) = scratch_state("updown");
+        let n = tabs(&s).len();
+        for tab in 0..n {
+            s.menu.look.tab = tab;
+            s.menu.look.row = vec![0; n];
+            let list = rows(&tabs(&s)[tab]);
+            let before: Vec<_> = list.iter().map(|i| values_of(&s, i)).collect();
+            for act in [DOWN, UP] {
+                for _ in 0..list.len() * 2 {
+                    act_on(&mut s, act);
+                    assert!(s.menu.look.row[tab] < list.len());
+                }
+            }
+            let after: Vec<_> = list.iter().map(|i| values_of(&s, i)).collect();
+            assert_eq!(before, after, "tab {tab}: a value changed with up or down");
+            assert!(s.menu.look.choosing.is_none(), "up or down opened a list");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Down visits every row of a tab once, round, and up goes back; the cursor stays on its row
+    /// when another tab is opened and the first one again (LB and RB go round the tabs).
+    #[test]
+    fn the_cursor_visits_each_row_and_each_tab_keeps_its_row() {
+        let (mut s, dir) = scratch_state("visit");
+        let n = tabs(&s).len();
+        s.menu.look.tab = 0;
+        s.menu.look.row = vec![0; n];
+        let list = rows(&tabs(&s)[0]);
+        let skip = disabled_rows(&s, list.len());
+        let reachable = skip.iter().filter(|&&d| !d).count().max(1);
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..list.len() {
+            act_on(&mut s, DOWN);
+            seen.insert(s.menu.look.row[0]);
+        }
+        assert!(seen.len() >= reachable.min(list.len()).saturating_sub(1), "down skipped rows: {seen:?}");
+        act_on(&mut s, DOWN);
+        let kept = s.menu.look.row[0];
+        act_on(&mut s, NEXT_PAGE);
+        assert_eq!(s.menu.look.tab, 1);
+        act_on(&mut s, DOWN);
+        act_on(&mut s, PREV_PAGE);
+        assert_eq!(s.menu.look.tab, 0);
+        assert_eq!(s.menu.look.row[0], kept, "the first tab kept its row");
+        act_on(&mut s, PREV_PAGE);
+        assert_eq!(s.menu.look.tab, n - 1, "the tabs go round");
+        act_on(&mut s, NEXT_PAGE);
+        assert_eq!(s.menu.look.tab, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A row of several values (the text size): left and right change it, one step each, round
+    /// the ends; A (which used to open a list moved with up and down) and a stick aslant do not.
+    #[test]
+    fn left_and_right_change_a_row_of_values_and_a_does_not() {
+        let (mut s, dir) = scratch_state("values");
+        let all = tabs(&s);
+        let (tab, row) = all
+            .iter()
+            .enumerate()
+            .find_map(|(t, tab)| rows(tab).iter().position(|&i| i == Item::Text).map(|r| (t, r)))
+            .expect("the text size row");
+        s.menu.look.tab = tab;
+        s.menu.look.row = vec![0; all.len()];
+        let now = |s: &State| values_of(s, &Item::Text).map(|v| v.1);
+        let place = |s: &mut State| s.menu.look.row[tab] = row;
+        place(&mut s);
+        assert_eq!(now(&s), Some(0));
+        act_on(&mut s, RIGHT);
+        assert_eq!(now(&s), Some(1));
+        act_on(&mut s, RIGHT);
+        assert_eq!(now(&s), Some(2));
+        act_on(&mut s, LEFT);
+        assert_eq!(now(&s), Some(1));
+        act_on(&mut s, CONFIRM);
+        assert_eq!(now(&s), Some(1), "A leaves a row of several values");
+        assert!(s.menu.look.choosing.is_none(), "A opens no list");
+        act_on(&mut s, UP | RIGHT);
+        act_on(&mut s, DOWN | LEFT);
+        assert_eq!(now(&s), Some(1), "a stick aslant changes nothing");
+        assert_eq!(s.menu.look.row[tab], row, "and moves nothing");
+        act_on(&mut s, LEFT);
+        act_on(&mut s, LEFT);
+        assert_eq!(now(&s), Some(TEXTS.len() - 1), "left goes round");
+        act_on(&mut s, DOWN);
+        assert_eq!(now(&s), Some(TEXTS.len() - 1), "down moves the cursor only");
+        assert_ne!(s.menu.look.row[tab], row);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -658,6 +658,32 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// The menu direction each pad's left stick held at the last poll (for [`stick_direction`]).
+static MENU_STICK: [std::sync::atomic::AtomicU32; PADS] = [const { std::sync::atomic::AtomicU32::new(0) }; PADS];
+
+/// The menu direction (`menu::UP`... or 0) a left stick pushed to (`x`, `y`) stands for: only the
+/// axis pushed further counts (a stick aslant is never up and left at once), it must pass 0.6 to
+/// start and stays held down to 0.35 (no flicker around one threshold), `held` being what it was
+/// at the last poll.
+fn stick_direction(x: f32, y: f32, held: u32) -> u32 {
+    use crate::settings as menu;
+    const ON: f32 = 0.6;
+    const OFF: f32 = 0.35;
+    let vertical = y.abs() >= x.abs();
+    let (value, bits) = if vertical { (y, (menu::UP, menu::DOWN)) } else { (-x, (menu::LEFT, menu::RIGHT)) };
+    let axis = value.abs();
+    let was = held & (bits.0 | bits.1) != 0;
+    if axis >= if was { OFF } else { ON } {
+        return if value > 0.0 { bits.0 } else { bits.1 };
+    }
+    // The other axis took over without passing the start: what was held stays while it holds.
+    let (old_value, old_bits) = if vertical { (x, (menu::LEFT, menu::RIGHT)) } else { (y, (menu::UP, menu::DOWN)) };
+    if held & (old_bits.0 | old_bits.1) != 0 && old_value.abs() >= OFF {
+        return held & (old_bits.0 | old_bits.1);
+    }
+    0
+}
+
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads and keyboard, and `chord`, the menu's pad chord
 /// down ([`menu_chord`]: the pads come without what it takes). While the menu
@@ -708,18 +734,20 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState], chord: bool) -
     if chord {
         held |= menu::TOGGLE;
     }
-    for pad in pads.iter().flatten() {
+    for (slot, pad) in pads.iter().enumerate() {
+        let Some(pad) = pad else {
+            MENU_STICK[slot].store(0, Ordering::Relaxed);
+            continue;
+        };
         held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
         // Either trigger held: a stepped row's large step.
         if pad.left_trigger > 0.5 || pad.right_trigger > 0.5 {
             held |= menu::COARSE;
         }
-        // The left stick as a d-pad.
-        for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
-            if on {
-                held |= action;
-            }
-        }
+        // The left stick as a d-pad: one direction at a time, with a dead zone.
+        let dir = stick_direction(pad.left_x, pad.left_y, MENU_STICK[slot].load(Ordering::Relaxed));
+        MENU_STICK[slot].store(dir, Ordering::Relaxed);
+        held |= dir;
     }
     let pad_pressed = pads.iter().flatten().any(PadState::pressed);
     if pad_pressed || !keys.is_empty() {
@@ -2114,5 +2142,33 @@ mod menu_share {
             return 0;
         }
         MENU_BUTTONS
+    }
+}
+
+#[cfg(test)]
+mod menu_stick_tests {
+    use super::stick_direction;
+    use crate::settings as menu;
+
+    #[test]
+    fn the_stick_gives_one_direction_with_a_dead_zone() {
+        assert_eq!(stick_direction(0.0, 0.0, 0), 0);
+        assert_eq!(stick_direction(0.2, 0.5, 0), 0, "short of the start");
+        assert_eq!(stick_direction(0.0, 0.9, 0), menu::UP);
+        assert_eq!(stick_direction(0.0, -0.9, 0), menu::DOWN);
+        assert_eq!(stick_direction(-0.9, 0.0, 0), menu::LEFT);
+        assert_eq!(stick_direction(0.9, 0.0, 0), menu::RIGHT);
+        // Aslant: only the axis pushed further.
+        assert_eq!(stick_direction(-0.7, 0.9, 0), menu::UP);
+        assert_eq!(stick_direction(-0.9, 0.7, 0), menu::LEFT);
+    }
+
+    #[test]
+    fn a_held_direction_does_not_flicker_around_the_start() {
+        assert_eq!(stick_direction(0.0, 0.5, menu::UP), menu::UP, "held down to the end threshold");
+        assert_eq!(stick_direction(0.0, 0.3, menu::UP), 0);
+        assert_eq!(stick_direction(0.0, 0.5, 0), 0, "but not started there");
+        // The other axis passes the vertical one without reaching the start: up is kept.
+        assert_eq!(stick_direction(0.5, 0.4, menu::UP), menu::UP);
     }
 }
