@@ -9,6 +9,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once};
+use std::time::Duration;
 
 use super::canvas::{Canvas, fit, wrap};
 use super::Icon;
@@ -44,6 +45,10 @@ pub enum Key {
     Move,
     /// Held with left or right, a stepped row's large step (Shift, or a trigger on a pad).
     Step,
+    /// Left and right: what they do to the row's value.
+    Sides,
+    /// Opens the search (Ctrl+F or the pad's menu button).
+    Search,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,8 +60,8 @@ pub enum Control {
     /// Something done when confirmed (apply a profile, save, export).
     Action,
     /// A few short values side by side, the one in place on a light chip (a profile, a display
-    /// mode). `at`: the one in place (none: none of them); `cursor`: the one the keyboard's cursor
-    /// is on, in a group; `span`: how many of the tab's rows the line stands for (a group of
+    /// mode). `at`: the one in place (none: none of them); `cursor`: the one chosen with left and
+    /// right and not applied yet (an accent ring: what confirming applies); `span`: how many of the tab's rows the line stands for (a group of
     /// rows, one value each, shown as one control: 1 for a row of its own).
     Segmented { options: Vec<String>, at: Option<usize>, cursor: Option<usize>, span: usize },
     /// A figure, read only.
@@ -75,6 +80,8 @@ pub struct Row {
     pub dim: bool,
     /// A dot after the label: a change waiting (amber) or in place (green).
     pub dot: Option<Tone>,
+    /// Its value is not the default: a small mark before the value, which shows brighter.
+    pub changed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +135,27 @@ impl Default for KeyNames {
     }
 }
 
+/// The search over every tab's rows: its field at the top of the list, and its quick filters.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchView {
+    /// What was typed, and the words shown while nothing is.
+    pub query: String,
+    pub placeholder: String,
+    /// The search is open: the field spans the list, its filters show, the keys type into it.
+    pub open: bool,
+    /// The cursor is in the field or on a filter (not among the rows).
+    pub focus: bool,
+    /// The list shows what was found, across every tab (no tab is the one shown).
+    pub results: bool,
+    /// "12 results", at the field's end.
+    pub count: String,
+    /// The quick filters under the field, and the one the cursor is on.
+    pub chips: Vec<String>,
+    pub chip: Option<usize>,
+    /// Nothing found: a title and a line under it, in place of the list.
+    pub empty: Option<(String, String)>,
+}
+
 /// Everything the panel shows, taken from the menu's state under its lock.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuView {
@@ -164,6 +192,7 @@ pub struct MenuView {
     pub scroll: Option<f32>,
     /// "Next launch": what a row with a change waiting says after its value.
     pub pending: String,
+    pub search: SearchView,
 }
 
 /// What a point of the panel is over: the places the pointer can act on. The numbers are those of
@@ -178,6 +207,9 @@ pub enum Hit {
     /// A value of a segmented control: the row's place (the first of a group), the value's.
     Segment(usize, usize),
     Option(usize),
+    /// The search's field, and one of its quick filters.
+    Search,
+    Chip(usize),
     /// The "yes" and the "no" of the question over the panel.
     Yes,
     No,
@@ -301,6 +333,20 @@ fn draw_key(c: &mut Canvas, x: f32, mid: f32, key: Key, device: Device, names: &
             a + gap + round_key(c, x + a + gap, r)
         }
         (Key::Move, _) => round_key(c, x, "↑↓"),
+        (Key::Sides, _) => round_key(c, x, "←→"),
+        (Key::Search, Device::Keyboard) => {
+            let a = round_key(c, x, "Ctrl");
+            a + gap + round_key(c, x + a + gap, "F")
+        }
+        (Key::Search, _) => {
+            // The pad's menu button: three short lines in a disc.
+            let (cx, r) = (x + face / 2.0, face / 2.0);
+            c.disc(cx, mid, r, WHITE, PICKED);
+            for dy in [-3.5, 0.0, 3.5] {
+                c.line((cx - 4.5 * u, mid + dy * u), (cx + 4.5 * u, mid + dy * u), stroke, T1, 1.0);
+            }
+            face
+        }
     }
 }
 
@@ -346,10 +392,18 @@ struct Frame {
     content_end: f32,
     scroll: f32,
     max_scroll: f32,
+    /// The search's field and its quick filters (none while it is closed).
+    field: Rect,
+    chips: Vec<Rect>,
 }
 
 /// What the row picked or the values chosen from would be at the help's foot.
 const OPTION_EACH: f32 = 32.0;
+
+/// The search's field: its width while it is closed, its height, and a quick filter's height.
+const FIELD_W: f32 = 264.0;
+const FIELD_H: f32 = 32.0;
+const CHIP_H: f32 = 26.0;
 
 /// The rows' band: from this far right of the rail's divider to this far from the panel's edge.
 const ROW_LEFT: f32 = 16.0;
@@ -392,20 +446,47 @@ impl Frame {
         let cpad = x0 + (ROW_LEFT + ROW_INSET) * u;
         let right = fw - (ROW_RIGHT + ROW_INSET) * u;
         let text_room = right - cpad;
-        let row_h = 44.0 * u;
+        let row_h = 46.0 * u;
         let help_h = match &v.choosing {
             Some(ch) => (76.0 * u + ch.options.len() as f32 * OPTION_EACH * u).clamp(216.0 * u, fh * 0.55),
             None => 204.0 * u,
         };
         let help_top = foot_top - help_h;
-        // The list: section titles and rows, under the tab's name.
-        let (list_top, list_bottom) = (body_top + 42.0 * u, help_top - 4.0 * u);
+        // The search's field on the tab's name's line (at its right; the whole line once open),
+        // its quick filters under it while it is open.
+        let (band_l, band_r) = (x0 + ROW_LEFT * u, fw - ROW_RIGHT * u);
+        let field_top = body_top + 14.0 * u;
+        let field = Rect {
+            x0: if v.search.open { band_l } else { (band_r - FIELD_W * u).max(band_l) },
+            y0: field_top,
+            x1: band_r,
+            y1: field_top + FIELD_H * u,
+        };
+        let mut chips = Vec::new();
+        if v.search.open && text::ready() {
+            let (y0, mut x) = (field.y1 + SP2 * u, band_l);
+            for name in &v.search.chips {
+                let cw = text::width(name, SMALL.at(u)) + 2.0 * SP3 * u;
+                if x + cw > band_r {
+                    break;
+                }
+                chips.push(Rect { x0: x, y0, x1: x + cw, y1: y0 + CHIP_H * u });
+                x += cw + SP2 * u;
+            }
+        }
+        // The list: section titles and rows, under them.
+        let list_top = match chips.first() {
+            Some(chip) => chip.y1 + SP2 * u,
+            None => field.y1 + SP3 * u,
+        };
+        let list_bottom = help_top - 4.0 * u;
         let mut ys: Vec<(f32, f32)> = Vec::with_capacity(v.lines.len());
         let mut y = list_top;
         for l in &v.lines {
             let hgt = match l {
                 Line::Section(_) => {
-                    y += 18.0 * u;
+                    // (The sections are set apart by room, not by a line.)
+                    y += if ys.is_empty() { SP2 * u } else { SP5 * u };
                     23.0 * u
                 }
                 Line::Row(_) => row_h,
@@ -453,13 +534,15 @@ impl Frame {
             cpad,
             text_room,
             help_top,
-            help_bottom: foot_top - SP3 * u,
+            help_bottom: foot_top - 20.0 * u,
             list_top,
             list_bottom,
             ys,
             content_end,
             scroll,
             max_scroll,
+            field,
+            chips,
         })
     }
 
@@ -646,6 +729,12 @@ fn hit_in(v: &MenuView, f: &Frame, x: f32, y: f32) -> Hit {
         }
         return Hit::Panel;
     }
+    if f.field.has(x, y) {
+        return Hit::Search;
+    }
+    if let Some(k) = f.chips.iter().position(|c| c.has(x, y)) {
+        return Hit::Chip(k);
+    }
     if x >= f.x0 && y >= f.list_top && y < f.list_bottom {
         let mut row = 0;
         for (i, line) in v.lines.iter().enumerate() {
@@ -695,6 +784,54 @@ pub fn pointed(across: f32, down: f32) -> Option<Pointed> {
 /// span the panel; between them the tabs are listed down a rail at the left (an icon over a name),
 /// the one shown tinted with the accent, and the tab's name, rows and help fill the rest.
 pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+    paint_moving(v, w, h, &Motion::default())
+}
+
+/// What is on its way to its place while the panel is painted: the cursor's band gliding from
+/// the row it was on, the picked row's chip and ring from the values they were on. Without a
+/// start, each is in its place.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Motion {
+    /// Where the band was: its top and bottom in the panel's pixels.
+    band_from: Option<(f32, f32)>,
+    /// The values the picked row's segmented control had in place and chosen.
+    seg_from: Option<(Option<usize>, Option<usize>)>,
+    /// How far along it all is, 0 to 1 (eased already).
+    t: f32,
+}
+
+fn between(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+/// The cursor on a row (of the list, or of the values chosen from): a surface faintly tinted with
+/// the accent inside a thin accent ring, the way a console's menu shows where the pad is. One
+/// look for the cursor everywhere; the pointer's hover is a plain lighter surface, without a ring.
+fn cursor_band(c: &mut Canvas, x0: f32, y0: f32, x1: f32, y1: f32, u: f32) {
+    let r = R_ROW * u;
+    c.rounded(x0, y0, x1, y1, r, WHITE, 0.045);
+    c.rounded(x0, y0, x1, y1, r, ACCENT, 0.09);
+    c.rounded_line(x0, y0, x1, y1, r, (1.5 * u).max(1.0), ACCENT, 0.95);
+}
+
+/// A magnifying glass, its lens centred on (`cx`, `cy`) with the radius `r`.
+fn magnifier(c: &mut Canvas, cx: f32, cy: f32, r: f32, stroke: f32, colour: Rgb) {
+    c.ring(cx, cy, r, stroke, colour, 1.0);
+    let (a, b) = (r * 0.78, r * 1.62);
+    c.line((cx + a, cy + a), (cx + b, cy + b), stroke, colour, 1.0);
+}
+
+/// Where the cursor's band is in the list of `v` as it is painted for `w` x `h`: the picked row's
+/// top and bottom, `None` while the cursor is elsewhere (the search's field) or out of sight.
+fn band_span(v: &MenuView, w: u32, h: u32) -> Option<(f32, f32)> {
+    if v.search.focus || !matches!(v.lines.get(v.picked), Some(Line::Row(_))) {
+        return None;
+    }
+    Frame::new(v, w, h)?.line_span(v.picked)
+}
+
+/// [`paint`] with what moves where `m` has it.
+pub(crate) fn paint_moving(v: &MenuView, w: u32, h: u32, m: &Motion) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     if !text::ready() {
         return None;
     }
@@ -751,7 +888,7 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 
     // The tabs' rail: an icon over a name, centred; the one shown tinted with the accent. More
     // tabs than room: the rail scrolls to keep the one shown in sight, a thin bar saying how far.
-    c.rect(tabs_w, body_top, x0, help_top, WHITE, LINE);
+    c.rect(tabs_w, body_top, x0, foot_top - SP2 * u, WHITE, LINE);
     {
         let (tab_top, tab_bottom, total, scroll, tab) = (frame.tab_top, frame.tab_bottom, frame.tab_total, frame.tab_scroll, frame.tab);
         let room = (tab_bottom - tab_top).max(frame.tab_h);
@@ -759,7 +896,8 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         let cx = (ix0 + ix1) / 2.0;
         for (i, name) in v.tabs.iter().enumerate() {
             let Some((y0, y1)) = frame.tab_span(i) else { continue };
-            let shown = i == tab;
+            // (What the search found is no tab's own list.)
+            let shown = i == tab && !v.search.results;
             let hovered = v.hover == Some(Hit::Tab(i));
             if shown {
                 c.rounded(ix0, y0, ix1, y1, 14.0 * u, ACCENT, 0.14);
@@ -791,11 +929,96 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     // The content beside the rail: the tab's name, the rows, then the help (or the values to
     // choose from) over the foot.
     let (band_l, band_r) = frame.band();
-    c.rect(band_l, help_top, band_r, help_top + hair, WHITE, LINE);
-    if let Some(name) = v.tabs.get(frame.tab) {
+    // The help (or the values chosen from): a surface of its own a step lighter, not a line.
+    c.rounded(band_l, help_top + SP1 * u, band_r, foot_top - SP2 * u, R3 * u, WHITE, 0.04);
+    if let Some(name) = v.tabs.get(frame.tab).filter(|_| !v.search.open) {
         let style = PAGE_TITLE.at(u);
-        let shown = fit(name, style, text_room);
+        let shown = fit(name, style, (frame.field.x0 - SP4 * u - cpad).max(0.0));
         c.text(cpad, body_top + 30.0 * u + text::cap_height(style.size) / 2.0, &shown, style, T1, 1.0);
+    }
+    // The search: a sunk field (an accent ring while the keys type into it), then its filters.
+    {
+        let (f, s) = (frame.field, &v.search);
+        let mid = (f.y0 + f.y1) / 2.0;
+        let stroke = (1.5 * u).max(1.0);
+        c.rounded(f.x0, f.y0, f.x1, f.y1, R_ROW * u, BLACK, 0.30);
+        let edge = if v.hover == Some(Hit::Search) { 0.20 } else { LINE2 };
+        c.rounded_line(f.x0, f.y0, f.x1, f.y1, R_ROW * u, hair, WHITE, edge);
+        let typing = s.open && s.focus && s.chip.is_none();
+        if typing {
+            c.rounded_line(f.x0, f.y0, f.x1, f.y1, R_ROW * u, stroke, ACCENT, 1.0);
+        }
+        magnifier(&mut c, f.x0 + SP3 * u + 5.0 * u, mid - 1.0 * u, 5.0 * u, stroke, if s.open { T1 } else { T3 });
+        let mut end = f.x1 - SP3 * u;
+        if s.open {
+            if !s.count.is_empty() {
+                let style = CAPTION.at(u).tabular();
+                end = c.text_right(end, mid + text::cap_height(style.size) / 2.0, &s.count, style, T3, 1.0) - SP2 * u;
+            }
+        } else {
+            let kw = key_width(Key::Search, v.device, &v.keys, u);
+            if f.x1 - f.x0 > kw + 120.0 * u {
+                draw_key(&mut c, end - kw, mid, Key::Search, v.device, &v.keys, u);
+                end -= kw + SP2 * u;
+            }
+        }
+        let style = DESC.at(u);
+        let base = mid + text::cap_height(style.size) / 2.0;
+        let tx = f.x0 + SP3 * u + 10.0 * u + SP3 * u;
+        let room = (end - tx).max(0.0);
+        let caret = |c: &mut Canvas, x: f32| c.rect(x, mid - 8.0 * u, x + stroke, mid + 8.0 * u, T1, 1.0);
+        if s.query.is_empty() {
+            if typing {
+                caret(&mut c, tx);
+            }
+            c.text(tx + if typing { SP1 * u + stroke } else { 0.0 }, base, &fit(&s.placeholder, style, room), style, T3, 1.0);
+        } else {
+            let tw = c.text(tx, base, &fit(&s.query, style, room), style, T1, 1.0);
+            if typing {
+                caret(&mut c, tx + tw + 2.0 * u);
+            }
+        }
+        for (k, (r, name)) in frame.chips.iter().zip(&s.chips).enumerate() {
+            let on = s.chip == Some(k);
+            let lit = on || v.hover == Some(Hit::Chip(k));
+            let round = (r.y1 - r.y0) / 2.0;
+            c.rounded(r.x0, r.y0, r.x1, r.y1, round, WHITE, if lit { PICKED } else { HOVER });
+            if on && s.focus {
+                c.rounded_line(r.x0, r.y0, r.x1, r.y1, round, stroke, ACCENT, 1.0);
+            }
+            let style = SMALL.at(u);
+            let tw = text::width(name, style);
+            c.text((r.x0 + r.x1) / 2.0 - tw / 2.0, (r.y0 + r.y1) / 2.0 + text::cap_height(style.size) / 2.0, name, style, if lit { T1 } else { T2 }, 1.0);
+        }
+    }
+    // Nothing found: said in the list's place.
+    if let Some((title, hint)) = &v.search.empty {
+        let cx = (band_l + band_r) / 2.0;
+        let mut y = top + 56.0 * u;
+        magnifier(&mut c, cx - 3.0 * u, y, 11.0 * u, (2.0 * u).max(1.0), T3);
+        y += 40.0 * u;
+        let shown = fit(title, TITLE.at(u), text_room);
+        c.text(cx - text::width(&shown, TITLE.at(u)) / 2.0, y, &shown, TITLE.at(u), T1, 1.0);
+        y += SP2 * u;
+        for l in wrap(hint, SMALL.at(u), text_room * 0.8).iter().take(3) {
+            y += 19.0 * u;
+            c.text(cx - text::width(l, SMALL.at(u)) / 2.0, y, l, SMALL.at(u), T3, 1.0);
+        }
+    }
+    // The cursor's band, under the rows: on the row picked, or on its way there.
+    let in_rows = !v.search.focus;
+    if in_rows
+        && matches!(v.lines.get(v.picked), Some(Line::Row(_)))
+        && let Some((to0, to1)) = frame.line_span(v.picked)
+    {
+        let (y0, y1) = match m.band_from {
+            Some((from0, from1)) => (between(from0, to0, m.t), between(from1, to1, m.t)),
+            None => (to0, to1),
+        };
+        let (y0, y1) = (y0.max(top), y1.min(bottom));
+        if y1 - y0 > 2.0 * R_ROW * u {
+            cursor_band(&mut c, band_l, y0 + u, band_r, y1 - u, u);
+        }
     }
 
     // The list: section titles and rows.
@@ -815,8 +1038,9 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
             }
             Line::Row(row) => {
                 let hovered = matches!(v.hover, Some(Hit::Row(n)) if n >= this_row && n < row_no);
-                let geo = RowGeo { band: (band_l, band_r), pad: cpad, right, u };
-                draw_row(&mut c, row, i == v.picked, hovered, (y0, y1), &geo, &v.pending);
+                let picked = in_rows && i == v.picked;
+                let geo = RowGeo { band: (band_l, band_r), pad: cpad, right, u, seg_from: m.seg_from.filter(|_| picked), t: m.t };
+                draw_row(&mut c, row, picked, hovered, (y0, y1), &geo, &v.pending);
             }
         }
     }
@@ -847,10 +1071,9 @@ pub fn paint(v: &MenuView, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 let (y0, y1) = (hy, hy + each);
                 let mid = (y0 + y1) / 2.0;
                 if n == ch.cursor {
-                    c.rounded(band_l, y0 + 1.0 * u, band_r, y1 - 1.0 * u, R2 * u, WHITE, PICKED);
-                    c.crescent(band_l, y0 + 1.0 * u, band_r, y1 - 1.0 * u, R2 * u, (2.0 * u, 0.0), ACCENT, 1.0);
+                    cursor_band(&mut c, band_l + SP2 * u, y0 + 1.0 * u, band_r - SP2 * u, y1 - 1.0 * u, u);
                 } else if v.hover == Some(Hit::Option(n)) {
-                    c.rounded(band_l, y0 + 1.0 * u, band_r, y1 - 1.0 * u, R2 * u, WHITE, HOVER);
+                    c.rounded(band_l + SP2 * u, y0 + 1.0 * u, band_r - SP2 * u, y1 - 1.0 * u, R_ROW * u, WHITE, HOVER);
                 }
                 c.ring(cpad + 7.0 * u, mid, 6.0 * u, (1.5 * u).max(1.0), if *current { T1 } else { T3 }, 1.0);
                 if *current {
@@ -942,23 +1165,25 @@ struct RowGeo {
     pad: f32,
     right: f32,
     u: f32,
+    /// The row's segmented control on its way: where its chip and ring were, and how far along.
+    seg_from: Option<(Option<usize>, Option<usize>)>,
+    t: f32,
 }
 
-/// A row of the list between `y0` and `y1`.
+/// A row of the list between `y0` and `y1` (the cursor's band is painted under it already).
 fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f32, f32), g: &RowGeo, pending: &str) {
-    let RowGeo { band: (bl, br), pad, right, u } = *g;
+    let RowGeo { band: (bl, br), pad, right, u, seg_from, t: along } = *g;
     let mid = (y0 + y1) / 2.0;
-    let label_style = ROW.at(u);
+    // (The row under the cursor reads a weight heavier.)
+    let label_style = if picked { ROW_ON.at(u) } else { ROW.at(u) };
     let value_style = ROW.at(u).tabular();
     let base = mid + text::cap_height(label_style.size) / 2.0;
-    if picked {
-        c.rounded(bl, y0, br, y1, R2 * u, WHITE, PICKED);
-        c.crescent(bl, y0, br, y1, R2 * u, (2.0 * u, 0.0), ACCENT, 1.0);
-    } else if hovered {
-        c.rounded(bl, y0, br, y1, R2 * u, WHITE, HOVER);
+    if hovered && !picked {
+        c.rounded(bl, y0 + u, br, y1 - u, R_ROW * u, WHITE, HOVER);
     }
     let label_colour = if row.dim { T3 } else { T1 };
-    let value_colour = if row.dim { T3 } else if picked { T1 } else { T2 };
+    // The value stands out once it is the player's own (not the default) or under the cursor.
+    let value_colour = if row.dim { T3 } else if picked || row.changed { T1 } else { T2 };
     let arrows_w = 13.0 * u;
     let stroke = (1.5 * u).max(1.0);
     // A change for the next launch says so after the value (before the control, for a switch or
@@ -1008,25 +1233,54 @@ fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f
         Control::Segmented { at, cursor, .. } => match segments(row, (y0, y1), pad, right, u) {
             Some(segs) => {
                 let t = segs.track;
-                // The track: sunk (a dark fill, a light edge outside, a shade along the top).
-                c.rounded_line(t.x0 - u, t.y0 - u, t.x1 + u, t.y1 + u, 11.0 * u, (1.0 * u).max(1.0), WHITE, 0.06);
-                c.rounded(t.x0, t.y0, t.x1, t.y1, 10.0 * u, BLACK, 0.34);
-                c.crescent(t.x0, t.y0, t.x1, t.y1, 10.0 * u, (0.0, 1.5 * u), BLACK, 0.35);
+                // The track: one faint pill the values sit in.
+                let round = (t.y1 - t.y0) / 2.0;
+                c.rounded(t.x0, t.y0, t.x1, t.y1, round, BLACK, 0.22);
+                c.rounded(t.x0, t.y0, t.x1, t.y1, round, WHITE, 0.05);
                 let Control::Segmented { options, .. } = &row.control else { unreachable!() };
+                // The chip of the value in place and the ring of the one chosen (not applied
+                // yet), each where it is or on its way from where it was.
+                let cell_of = |k: Option<usize>| k.and_then(|k| segs.cells.get(k).copied());
+                let coming = |to: Option<Rect>, from: Option<Rect>| match (to, from) {
+                    (Some(to), Some(from)) => Some(Rect { x0: between(from.x0, to.x0, along), x1: between(from.x1, to.x1, along), ..to }),
+                    (to, _) => to,
+                };
+                let chosen = cursor.filter(|k| Some(*k) != *at);
+                let chip = coming(cell_of(*at), seg_from.and_then(|f| cell_of(f.0)));
+                let ring = coming(cell_of(chosen), seg_from.and_then(|f| cell_of(f.1.filter(|k| Some(*k) != f.0))));
+                // The value in place: a white pill. The one chosen and not applied: a pill filled
+                // with the accent (what A applies), so the two are told apart at a glance.
+                let pill = |c: &mut Canvas, cell: Rect, fill: Rgb| {
+                    let round = (cell.y1 - cell.y0) / 2.0;
+                    c.rounded(cell.x0, cell.y0 + 1.0 * u, cell.x1, cell.y1 + 1.0 * u, round, BLACK, 0.22);
+                    c.rounded(cell.x0, cell.y0, cell.x1, cell.y1, round, fill, 1.0);
+                };
+                if let Some(cell) = chip {
+                    pill(c, cell, if row.dim { S4 } else { CHIP });
+                }
+                if let Some(cell) = ring {
+                    pill(c, cell, ACCENT);
+                }
                 for (k, (cell, name)) in segs.cells.iter().zip(options).enumerate() {
                     let on = *at == Some(k);
-                    let cursor_here = picked && *cursor == Some(k) && !on;
-                    if on {
-                        c.rounded(cell.x0 - 0.5 * u, cell.y0 + 0.5 * u, cell.x1 + 0.5 * u, cell.y1 + 1.5 * u, 7.5 * u, BLACK, 0.16);
-                        c.rounded(cell.x0, cell.y0 + 1.0 * u, cell.x1, cell.y1 + 1.0 * u, 7.0 * u, BLACK, 0.22);
-                        c.rounded(cell.x0, cell.y0, cell.x1, cell.y1, 7.0 * u, CHIP, 1.0);
-                    } else if cursor_here {
-                        c.rounded(cell.x0, cell.y0, cell.x1, cell.y1, 7.0 * u, WHITE, PICKED);
-                    }
-                    let style = if on { SEGMENT_ON.at(u) } else { SEGMENT.at(u) };
+                    let style = if on || chosen == Some(k) { SEGMENT_ON.at(u) } else { SEGMENT.at(u) };
                     let tw = text::width(name, style);
-                    let ink = if on { CHIP_INK } else if cursor_here { T1 } else { T2 };
-                    c.text((cell.x0 + cell.x1) / 2.0 - tw / 2.0, mid + text::cap_height(style.size) / 2.0, name, style, ink, 1.0);
+                    let cx = (cell.x0 + cell.x1) / 2.0;
+                    // (Dark on the white pill once it is under the word, light until then; white
+                    // on the accent's.)
+                    let under = chip.is_some_and(|r| cx >= r.x0 && cx < r.x1);
+                    let ink = if row.dim {
+                        if on { T2 } else { T3 }
+                    } else if on && under {
+                        CHIP_INK
+                    } else if chosen == Some(k) {
+                        WHITE
+                    } else if on {
+                        T1
+                    } else {
+                        T2
+                    };
+                    c.text(cx - tw / 2.0, mid + text::cap_height(style.size) / 2.0, name, style, ink, 1.0);
                 }
                 tag_before(c, t.x0)
             }
@@ -1059,7 +1313,7 @@ fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f
         Control::Action => {
             let style = Style::new(13.0, Weight::Medium).at(u);
             let tw = text::width(&row.value, style);
-            let (bw, bh) = (tw + 2.0 * SP3 * u, 26.0 * u);
+            let (bw, bh) = (tw + 2.0 * SP4 * u, 28.0 * u);
             let x0 = right - bw;
             let (fill, ink) = if row.dim {
                 (S3, T3)
@@ -1068,8 +1322,8 @@ fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f
             } else {
                 (S3, T1)
             };
-            c.rounded(x0, mid - bh / 2.0, right, mid + bh / 2.0, R1 * u, fill, 1.0);
-            c.text(x0 + SP3 * u, mid + text::cap_height(style.size) / 2.0, &row.value, style, ink, 1.0);
+            c.rounded(x0, mid - bh / 2.0, right, mid + bh / 2.0, bh / 2.0, fill, 1.0);
+            c.text(x0 + SP4 * u, mid + text::cap_height(style.size) / 2.0, &row.value, style, ink, 1.0);
             x0
         }
         Control::Info => {
@@ -1079,11 +1333,18 @@ fn draw_row(c: &mut Canvas, row: &Row, picked: bool, hovered: bool, (y0, y1): (f
         }
     };
     let dot = if row.dot == Some(Tone::Ok) || row.dot == Some(Tone::Err) || row.dot == Some(Tone::Plain) { 14.0 * u } else { 0.0 };
-    let room = (value_left - SP4 * u - pad - dot).max(0.0);
+    let mark = if row.changed { 13.0 * u } else { 0.0 };
+    let room = (value_left - SP4 * u - pad - dot - mark).max(0.0);
     let label = fit(&row.label, label_style, room);
     let lw = c.text(pad, base, &label, label_style, label_colour, 1.0);
+    let mut x = pad + lw + SP2 * u;
     if let Some(tone) = row.dot.filter(|t| *t != Tone::Wait) {
-        c.disc(pad + lw + SP2 * u + 3.0 * u, mid, 3.0 * u, tone_colour(tone), 1.0);
+        c.disc(x + 3.0 * u, mid, 3.0 * u, tone_colour(tone), 1.0);
+        x += 14.0 * u;
+    }
+    // Changed from its default: a small accent mark after the name.
+    if row.changed {
+        c.disc(x + 2.5 * u, mid, 2.5 * u, if row.dim { T3 } else { ACCENT }, 1.0);
     }
 }
 
@@ -1096,9 +1357,11 @@ struct Asked {
     view: Option<Arc<MenuView>>,
     fresh: bool,
     output: (u32, u32),
+    /// The menu was not showing when the newest view came: the panel slides in whole.
+    opened: bool,
 }
 
-static ASKED: Mutex<Asked> = Mutex::new(Asked { wanted: false, view: None, fresh: false, output: (0, 0) });
+static ASKED: Mutex<Asked> = Mutex::new(Asked { wanted: false, view: None, fresh: false, output: (0, 0), opened: false });
 static WAKE: Condvar = Condvar::new();
 /// The output size a picture is wanted for, as `w << 32 | h`, so that the present asks once.
 static WANTED_FOR: AtomicU64 = AtomicU64::new(0);
@@ -1115,6 +1378,9 @@ pub fn show_menu(view: MenuView) {
         let _ = std::thread::Builder::new().name("larp-t2-menu".into()).spawn(paint_loop);
     });
     let mut a = asked();
+    if !a.wanted {
+        a.opened = true;
+    }
     a.wanted = true;
     a.view = Some(Arc::new(view));
     a.fresh = true;
@@ -1129,37 +1395,202 @@ pub fn hide_menu() {
     super::super::hide_side();
 }
 
+/// A picture of the panel: its size and pixels.
+type Picture = Arc<(u32, u32, Vec<[u8; 4]>)>;
+
+/// How long the cursor's band, a chip or a ring takes to its place, and one list to fade into
+/// another (a tab opened, the search's results). A press that comes meanwhile is shown at once:
+/// what moves sets off again from where it is.
+const MOVE: Duration = Duration::from_millis(D1_MS);
+
+/// The picked row's segmented control as `v` has it: the value in place and the one chosen.
+fn picked_segments(v: &MenuView) -> Option<(Option<usize>, Option<usize>)> {
+    match v.lines.get(v.picked) {
+        Some(Line::Row(Row { control: Control::Segmented { at, cursor, .. }, .. })) => Some((*at, *cursor)),
+        _ => None,
+    }
+}
+
+/// How the panel goes from the view `old` to `new`.
+#[derive(Debug, PartialEq)]
+enum Change {
+    /// At once.
+    Still,
+    /// The whole picture fades into the new one (another list: a tab, what the search found, a
+    /// question over the panel).
+    Fade,
+    /// The cursor's band, the chip or the ring glides to its new place.
+    Glide(Motion),
+}
+
+/// What changes between two views, the band last painted at `band_at` (`None`: nowhere).
+fn change(old: &MenuView, new: &MenuView, output: (u32, u32), band_at: Option<(f32, f32)>) -> Change {
+    let other_list = old.tab != new.tab
+        || old.search.results != new.search.results
+        || old.search.open != new.search.open
+        || old.confirm.is_some() != new.confirm.is_some()
+        || old.choosing.is_some() != new.choosing.is_some();
+    if other_list {
+        return Change::Fade;
+    }
+    let to = band_span(new, output.0, output.1);
+    let band_from = match (band_at, to) {
+        (Some(from), Some(to)) if (from.0 - to.0).abs() > 0.5 || (from.1 - to.1).abs() > 0.5 => Some(from),
+        _ => None,
+    };
+    let seg_from = if old.picked == new.picked && old.lines.len() == new.lines.len() {
+        picked_segments(old).filter(|from| picked_segments(new).is_some_and(|to| to != *from))
+    } else {
+        None
+    };
+    if band_from.is_none() && seg_from.is_none() {
+        return Change::Still;
+    }
+    Change::Glide(Motion { band_from, seg_from, t: 0.0 })
+}
+
+/// `from` fading into `to` (the same size), `t` of the way.
+fn faded(from: &[[u8; 4]], to: &[[u8; 4]], t: f32) -> Vec<[u8; 4]> {
+    let k = (t.clamp(0.0, 1.0) * 256.0) as u32;
+    from.iter()
+        .zip(to)
+        .map(|(a, b)| {
+            let mix = |x: u8, y: u8| ((u32::from(x) * (256 - k) + u32::from(y) * k) >> 8) as u8;
+            [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2]), mix(a[3], b[3])]
+        })
+        .collect()
+}
+
+/// The panel on its way from the view `old` to `new`, `t` of the way there (0 to 1, eased as the
+/// painting thread eases it): what a present in the middle of a move shows. For the previews and
+/// the tests; the painting thread does the same, a picture after the other.
+pub fn paint_between(old: &MenuView, new: &MenuView, w: u32, h: u32, t: f32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
+    let along = 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+    match change(old, new, (w, h), band_span(old, w, h)) {
+        Change::Still => paint(new, w, h),
+        Change::Fade => {
+            let (from, to) = (paint(old, w, h)?, paint(new, w, h)?);
+            if (from.0, from.1) != (to.0, to.1) {
+                return Some(to);
+            }
+            Some((to.0, to.1, faded(&from.2, &to.2, along)))
+        }
+        Change::Glide(mut motion) => {
+            motion.t = along;
+            paint_moving(new, w, h, &motion)
+        }
+    }
+}
+
+/// Shows `picture`, painted for `output`; false once the menu is no longer wanted.
+fn put(picture: &Picture, output: (u32, u32)) -> bool {
+    let a = asked();
+    if !a.wanted {
+        return false;
+    }
+    WANTED_FOR.store(0, Ordering::Relaxed);
+    let picture = picture.clone();
+    super::super::show_side(Arc::new(move |w, h| {
+        if (w, h) == output {
+            return Some((picture.0, picture.1, picture.2.clone()));
+        }
+        ask_for(w, h);
+        None
+    }));
+    true
+}
+
+/// A newer view waits to be painted.
+fn newer() -> bool {
+    let a = asked();
+    a.fresh || !a.wanted
+}
+
 fn paint_loop() {
+    // What is shown: the view, its picture and the output it was painted for; and where the
+    // cursor's band was painted last.
+    let mut shown: Option<(Arc<MenuView>, Picture, (u32, u32))> = None;
+    let mut band_at: Option<(f32, f32)> = None;
     loop {
-        let (view, output) = {
+        let (view, output, opened) = {
             let mut a = asked();
             while !(a.fresh && a.wanted) {
                 a = WAKE.wait(a).unwrap_or_else(|e| e.into_inner());
             }
             a.fresh = false;
             let output = if a.output.0 == 0 { super::super::last_output() } else { a.output };
-            (a.view.clone(), output)
+            (a.view.clone(), output, std::mem::take(&mut a.opened))
         };
         let Some(view) = view else { continue };
-        let picture = paint(&view, output.0, output.1).map(Arc::new);
-        let a = asked();
-        if !a.wanted {
-            continue;
-        }
-        match picture {
-            Some(picture) => {
-                WANTED_FOR.store(0, Ordering::Relaxed);
-                super::super::show_side(Arc::new(move |w, h| {
-                    if (w, h) == output {
-                        return Some((picture.0, picture.1, picture.2.clone()));
+        // The panel just opened (it slides in whole), another output, or no motion wanted: at once.
+        let before = shown.take().filter(|(_, _, for_output)| !opened && *for_output == output && !super::reduced_motion());
+        let how = match &before {
+            Some((old, _, _)) => change(old, &view, output, band_at),
+            None => Change::Still,
+        };
+        let eased = |start: std::time::Instant| {
+            let t = (start.elapsed().as_secs_f32() / MOVE.as_secs_f32()).min(1.0);
+            (t, 1.0 - (1.0 - t).powi(3))
+        };
+        let to = band_span(&view, output.0, output.1);
+        let mut last: Option<Picture> = None;
+        match how {
+            Change::Glide(mut motion) => {
+                let start = std::time::Instant::now();
+                loop {
+                    let (t, along) = eased(start);
+                    motion.t = along;
+                    let Some(picture) = paint_moving(&view, output.0, output.1, &motion).map(Arc::new) else { break };
+                    band_at = match (motion.band_from, to) {
+                        (Some(from), Some(to)) => Some((between(from.0, to.0, along), between(from.1, to.1, along))),
+                        _ => to,
+                    };
+                    let on = put(&picture, output);
+                    last = Some(picture);
+                    if !on || t >= 1.0 || newer() {
+                        break;
                     }
-                    ask_for(w, h);
-                    None
-                }));
+                    std::thread::sleep(Duration::from_millis(4));
+                }
             }
-            None => tracing::debug!("t2 menu: no picture for an output {}x{}", output.0, output.1),
+            Change::Fade => {
+                band_at = to;
+                if let (Some((_, old, _)), Some(new)) = (&before, paint(&view, output.0, output.1).map(Arc::new)) {
+                    if (old.0, old.1) == (new.0, new.1) {
+                        let start = std::time::Instant::now();
+                        loop {
+                            let (t, along) = eased(start);
+                            if t >= 1.0 {
+                                break;
+                            }
+                            let picture: Picture = Arc::new((new.0, new.1, faded(&old.2, &new.2, along)));
+                            let on = put(&picture, output);
+                            last = Some(picture);
+                            if !on || newer() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(4));
+                        }
+                    }
+                    // (Left unfinished for a newer view: that one sets off from what shows.)
+                    if !newer() || last.is_none() {
+                        put(&new, output);
+                        last = Some(new);
+                    }
+                }
+            }
+            Change::Still => {
+                band_at = to;
+                match paint(&view, output.0, output.1).map(Arc::new) {
+                    Some(picture) => {
+                        put(&picture, output);
+                        last = Some(picture);
+                    }
+                    None => tracing::debug!("t2 menu: no picture for an output {}x{}", output.0, output.1),
+                }
+            }
         }
-        drop(a);
+        shown = last.map(|picture| (view, picture, output));
     }
 }
 
@@ -1182,7 +1613,7 @@ mod tests {
     use super::*;
 
     fn row(label: &str) -> Line {
-        Line::Row(Row { label: label.into(), value: "v".into(), control: Control::Choice { many: true }, dim: false, dot: None })
+        Line::Row(Row { label: label.into(), value: "v".into(), control: Control::Choice { many: true }, dim: false, dot: None, changed: false })
     }
 
     /// Seven tabs, two sections of `n` rows each; the cursor on the first row.
@@ -1213,6 +1644,7 @@ mod tests {
             hover: None,
             scroll: None,
             pending: "Next launch".into(),
+            search: SearchView::default(),
         }
     }
 
@@ -1402,6 +1834,83 @@ mod tests {
         }
     }
 
+    /// The search's field is found where it is drawn (at the right of the tab's name, the whole
+    /// line once open), and its quick filters under it.
+    #[test]
+    fn the_pointer_finds_the_search() {
+        if !text::ready() {
+            return;
+        }
+        let mut v = view(3);
+        let hit = |v: &MenuView, x: f32, y: f32| locate(v, 1920, 1080, x, y).and_then(|p| p.hit);
+        let pw = panel_width(1920, 1080, 1.0) as f32;
+        assert_eq!(hit(&v, pw - 60.0, 105.0), Some(Hit::Search));
+        assert_eq!(hit(&v, 140.0, 105.0), Some(Hit::Panel), "closed, the tab's name is not the field");
+        v.search.open = true;
+        v.search.chips = vec!["FPS".into(), "DLSS".into(), "Shadows".into()];
+        assert_eq!(hit(&v, 140.0, 105.0), Some(Hit::Search), "open, the field spans the line");
+        let found: Vec<Hit> = (120..700).filter_map(|x| hit(&v, x as f32, 142.0)).filter(|h| matches!(h, Hit::Chip(_))).collect();
+        assert!(found.contains(&Hit::Chip(0)) && found.contains(&Hit::Chip(2)), "{found:?}");
+        // The rows start under the filters: none is under the field or a filter.
+        for y in 90..150 {
+            assert!(!matches!(hit(&v, 400.0, y as f32), Some(Hit::Row(_))), "a row under the search at {y}");
+        }
+    }
+
+    /// How the panel goes from one view to the next: at once when nothing moves, the cursor's
+    /// band gliding to another row, a chip to another value, the whole fading for another list.
+    #[test]
+    fn what_moves_between_two_views() {
+        if !text::ready() {
+            return;
+        }
+        let out = (1920, 1080);
+        let old = view(3);
+        let at = band_span(&old, out.0, out.1);
+        assert!(at.is_some());
+        assert_eq!(change(&old, &old, out, at), Change::Still);
+        let mut down = old.clone();
+        down.picked = 2;
+        match change(&old, &down, out, at) {
+            Change::Glide(m) => {
+                assert_eq!(m.band_from, at);
+                assert_eq!(m.seg_from, None);
+            }
+            other => panic!("the band glides: {other:?}"),
+        }
+        let mut tab = old.clone();
+        tab.tab = 1;
+        assert_eq!(change(&old, &tab, out, at), Change::Fade);
+        let mut found = old.clone();
+        found.search.open = true;
+        found.search.results = true;
+        assert_eq!(change(&old, &found, out, at), Change::Fade);
+        // A chip going to another value of the row under the cursor.
+        let seg = |at: usize, cursor: Option<usize>| {
+            Line::Row(Row {
+                label: "Mode".into(),
+                value: String::new(),
+                control: Control::Segmented { options: vec!["Un".into(), "Deux".into(), "Trois".into()], at: Some(at), cursor, span: 1 },
+                dim: false,
+                dot: None,
+                changed: false,
+            })
+        };
+        let (mut a, mut b) = (old.clone(), old.clone());
+        a.lines[1] = seg(0, None);
+        b.lines[1] = seg(0, Some(2));
+        match change(&a, &b, out, band_span(&a, out.0, out.1)) {
+            Change::Glide(m) => assert_eq!((m.band_from, m.seg_from), (None, Some((Some(0), None)))),
+            other => panic!("the choice glides: {other:?}"),
+        }
+        // Half way, the band is between the two rows; at the end, the picture is the new view's.
+        let whole = paint(&down, out.0, out.1).unwrap();
+        assert_eq!(paint_between(&old, &down, out.0, out.1, 1.0).unwrap().2, whole.2);
+        assert_ne!(paint_between(&old, &down, out.0, out.1, 0.3).unwrap().2, whole.2);
+        assert_eq!(faded(&[[0, 0, 0, 0]], &[[255, 255, 255, 255]], 0.0), [[0, 0, 0, 0]]);
+        assert_eq!(faded(&[[0, 0, 0, 0]], &[[200, 100, 50, 255]], 1.0), [[200, 100, 50, 255]]);
+    }
+
     /// A segmented control's cells are found where they are drawn, a group counts for all its rows,
     /// and a row whose values do not fit is a plain row.
     #[test]
@@ -1416,6 +1925,7 @@ mod tests {
                 control: Control::Segmented { options: options.iter().map(|s| s.to_string()).collect(), at: Some(0), cursor: None, span },
                 dim: false,
                 dot: None,
+                changed: false,
             })
         };
         let mut v = view(1);

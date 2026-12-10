@@ -690,10 +690,11 @@ fn stick_direction(x: f32, y: f32, held: u32) -> u32 {
 /// takes the input the title gets pads at rest and no keys.
 fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState], chord: bool) -> bool {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
+    // Virtual keys: F3 (the search), F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down,
     // Q and E (the tabs of the new look), Space and F (back to the default:
     // the row, the tab), Shift (a stepped row's large step).
-    const KEYS: [(u8, u32); 18] = [
+    const KEYS: [(u8, u32); 19] = [
+        (0x72, menu::SEARCH),
         (0x79, menu::TOGGLE),
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
@@ -713,7 +714,8 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState], chord: bool) -
         (0xA0, menu::COARSE),
         (0xA1, menu::COARSE),
     ];
-    const BUTTONS: [(u32, u32); 10] = [
+    const BUTTONS: [(u32, u32); 11] = [
+        (MENU, menu::SEARCH),
         (UP, menu::UP),
         (DOWN, menu::DOWN),
         (LEFT, menu::LEFT),

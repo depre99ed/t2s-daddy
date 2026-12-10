@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use super::State;
 
+#[derive(Clone)]
 pub(super) struct Profile {
     /// The file's `id` (empty when it has none).
     pub id: String,
@@ -77,8 +78,25 @@ fn add_beautiful(list: &mut Vec<Profile>) {
 /// The file's profiles, read the first time they are asked for.
 static PROFILES: Mutex<Option<Vec<Profile>>> = Mutex::new(None);
 
+#[cfg(test)]
+thread_local! {
+    /// The profiles a test gives itself (each test runs on a thread of its own): the file's
+    /// are the process's, read once.
+    static FOR_TEST: std::cell::RefCell<Option<Vec<Profile>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The profiles of the contract's JSON `text`, for the test that calls this and no other.
+#[cfg(test)]
+pub(super) fn set_for_test(text: &str) {
+    FOR_TEST.with(|p| *p.borrow_mut() = parse(text));
+}
+
 /// Runs `f` on the profiles (none without the file).
 pub(super) fn with<R>(f: impl FnOnce(&[Profile]) -> R) -> R {
+    #[cfg(test)]
+    if let Some(list) = FOR_TEST.with(|p| p.borrow().clone()) {
+        return f(&list);
+    }
     let mut held = PROFILES.lock().unwrap_or_else(|e| e.into_inner());
     let list = held.get_or_insert_with(read);
     f(list)

@@ -41,7 +41,7 @@ use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, siz
 #[cfg(windows)]
 pub use pointer::message as pointer_message;
 pub use menu::{
-    BACK, COARSE, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_device, from_pad,
+    BACK, COARSE, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, SEARCH, TOGGLE, UP, from_device, from_pad,
     input, input_with_keys, is_open,
 };
 

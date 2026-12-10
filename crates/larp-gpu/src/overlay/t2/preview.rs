@@ -6,10 +6,10 @@
 //! default `apercus-menu` beside the source folder).
 
 use super::Icon;
-use super::menu::{Choosing, Confirm, Control, Device, Help, Hit, Key, KeyNames, Line, MenuView, Row, Tone};
+use super::menu::{Choosing, Confirm, Control, Device, Help, Hit, Key, KeyNames, Line, MenuView, Row, SearchView, Tone};
 
 fn row(label: &str, value: &str, control: Control) -> Line {
-    Line::Row(Row { label: label.into(), value: value.into(), control, dim: false, dot: None })
+    Line::Row(Row { label: label.into(), value: value.into(), control, dim: false, dot: None, changed: false })
 }
 
 fn french_keys() -> KeyNames {
@@ -62,6 +62,7 @@ fn base(tab: usize, lines: Vec<Line>, picked: usize, help: Help, device: Device)
         hover: None,
         scroll: None,
         pending: "Au prochain lancement".into(),
+        search: SearchView::default(),
     }
 }
 
@@ -69,7 +70,7 @@ fn display(device: Device) -> MenuView {
     let lines = vec![
         Line::Section("Profils".into()),
         row("Qualité", "Appliquer", Control::Action),
-        Line::Row(Row { label: "Équilibré".into(), value: "Actif".into(), control: Control::Info, dim: false, dot: Some(Tone::Ok) }),
+        Line::Row(Row { label: "Équilibré".into(), value: "Actif".into(), control: Control::Info, dim: false, dot: Some(Tone::Ok), changed: false }),
         row("Performance", "Appliquer", Control::Action),
         row("Beau", "Appliquer", Control::Action),
         Line::Section("Affichage".into()),
@@ -80,6 +81,7 @@ fn display(device: Device) -> MenuView {
             control: Control::Choice { many: true },
             dim: false,
             dot: Some(Tone::Wait),
+            changed: false,
         }),
         row("Limite d’images", "60", Control::Choice { many: true }),
         row("Synchronisation verticale", "", Control::Switch(true)),
@@ -110,6 +112,7 @@ fn runner(device: Device) -> MenuView {
             control: Control::Choice { many: true },
             dim: false,
             dot: Some(Tone::Wait),
+            changed: false,
         }),
         row("Priorité des fils de préparation", "Par défaut (non)", Control::Choice { many: true }),
         row("Attente Reflex avant chaque image", "Par défaut (oui)", Control::Choice { many: true }),
@@ -154,7 +157,7 @@ fn profiles(device: Device) -> MenuView {
     let lines = vec![
         Line::Section("Profils".into()),
         row("Qualité", "Appliquer", Control::Action),
-        Line::Row(Row { label: "Équilibré".into(), value: "Actif".into(), control: Control::Info, dim: false, dot: Some(Tone::Ok) }),
+        Line::Row(Row { label: "Équilibré".into(), value: "Actif".into(), control: Control::Info, dim: false, dot: Some(Tone::Ok), changed: false }),
         row("Performance", "Appliquer", Control::Action),
     ];
     let help = Help {
@@ -273,7 +276,7 @@ fn mockup() -> MenuView {
         row("Étirer à la fenêtre", "Non", Control::Switch(false)),
         Line::Section("DLSS".into()),
         row("Mode", "Qualité", seg(&["Natif", "Qualité", "Équilibré", "Perf."], 1, 1)),
-        Line::Row(Row { label: "Modèle DLSS".into(), value: "K".into(), control: Control::Choice { many: true }, dim: false, dot: Some(Tone::Wait) }),
+        Line::Row(Row { label: "Modèle DLSS".into(), value: "K".into(), control: Control::Choice { many: true }, dim: false, dot: Some(Tone::Wait), changed: false }),
         row("Netteté", "0,4", Control::Choice { many: true }),
         Line::Section("Génération d’images".into()),
         row("Génération d’images", "×2", seg(&["Non", "×2", "×3", "×4"], 1, 1)),

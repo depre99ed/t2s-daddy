@@ -33,6 +33,9 @@ pub const RESET_ALL: u32 = 0x800;
 /// Held, left and right take a stepped row (the performance panel's offsets) ten steps at a time
 /// (Shift, or either trigger of a pad); nothing of its own.
 pub const COARSE: u32 = 0x1000;
+/// The search over every tab's rows: its field takes the cursor (F3 or the pad's menu button;
+/// Ctrl+F, `/` and any letter that is no key of the menu's are read from the keys themselves).
+pub const SEARCH: u32 = 0x2000;
 
 /// Whether the last press came from a pad (the menu shows its buttons).
 pub fn from_pad(pad: bool) {
@@ -72,7 +75,7 @@ pub(super) struct Rebind {
 
 #[derive(Default)]
 pub(super) struct Menu {
-    open: bool,
+    pub(super) open: bool,
     /// While waiting for the user to press a key to rebind.
     pub(super) rebind: Option<Rebind>,
     /// Ignore navigation keys until all keys are released after a rebind (or a colour's code)
@@ -368,8 +371,62 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
+    // The keyboard and the search. While it is open every key typed goes to it (letters, digits,
+    // the space, Backspace, Delete), and only the arrows, Enter, Escape, Tab and the page keys
+    // still act: Q, E, F, Space and Shift are letters again. While it is closed, Ctrl+F, `/` or
+    // any letter that is no key of the menu's opens it. The title is given none of it.
+    let mut held = held;
+    let mut typed_any = false;
+    if s.menu.open && !raw_vks.is_empty() {
+        let down = |vk: u8| raw_vks.contains(&vk);
+        let fresh: Vec<u8> = raw_vks.iter().copied().filter(|vk| !vks_before.contains(vk)).collect();
+        let chord = [0x11u8, 0x12, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C].iter().any(|&vk| down(vk));
+        let ctrl = [0x11u8, 0xA2, 0xA3].iter().any(|&vk| down(vk));
+        let busy = s.menu.look.ask_reset || s.menu.look.choosing.is_some();
+        if s.menu.look.search.is_some() {
+            const STILL: [(u8, u32); 11] = [
+                (0x79, TOGGLE),
+                (0x76, FIRST_PERSON),
+                (0x26, UP),
+                (0x28, DOWN),
+                (0x25, LEFT),
+                (0x27, RIGHT),
+                (0x0D, CONFIRM),
+                (0x1B, BACK),
+                (0x09, NEXT_PAGE),
+                (0x21, PREV_PAGE),
+                (0x22, NEXT_PAGE),
+            ];
+            held = STILL.iter().filter(|(vk, _)| down(*vk)).fold(0, |all, (_, bit)| all | bit);
+            if !chord && !busy {
+                for typed in fresh.iter().filter_map(|&vk| super::look::typed_key(vk)) {
+                    super::look::search_typed(s, typed);
+                    typed_any = true;
+                }
+            }
+        } else if !busy {
+            // (Ctrl+F is not F, the tab's reset.)
+            if ctrl && down(0x46) {
+                held &= !RESET_ALL;
+            }
+            let asks = (ctrl && fresh.contains(&0x46)) || (!chord && fresh.iter().any(|vk| matches!(vk, 0xBF | 0x6F)));
+            if asks {
+                held |= SEARCH;
+            } else if !chord {
+                // Q and E are the tabs' keys, F the tab's reset: every other letter starts a search.
+                for typed in fresh.iter().filter(|vk| matches!(vk, 0x41..=0x5A) && !matches!(vk, 0x51 | 0x45 | 0x46)).filter_map(|&vk| super::look::typed_key(vk)) {
+                    super::look::search_typed(s, typed);
+                    typed_any = true;
+                }
+            }
+        }
+    }
     let pressed = held & !s.menu.held;
     s.menu.held = held;
+    if typed_any {
+        s.menu.pointer.hover = None;
+        show(s);
+    }
     if pressed & FIRST_PERSON != 0
         && let Some(o) = s.opts.iter().position(|o| o.def.target == Target::FirstPerson)
     {
@@ -437,6 +494,8 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
 }
 
 pub(super) fn close(s: &mut State) {
+    // (Nothing chosen stays waiting for the next time, and the search is emptied.)
+    super::look::leave(s);
     s.menu.open = false;
     s.menu.look.choosing = None;
     super::set_menu_open(false);

@@ -6,6 +6,7 @@
 //! (`super::runner`) and the keys of the mouse and keyboard (`controls.ini`, through `mouse`).
 //! The rows, their values and what changing them does are the menu's (`super::menu`).
 
+mod search;
 mod t2view;
 
 use larp_game::settings::{Page, When};
@@ -13,7 +14,7 @@ use larp_game::settings::{Page, When};
 use crate::modules::gameinput::mouse;
 
 use super::State;
-use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
+use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, SEARCH, UP};
 use super::position::{self, Axis};
 use super::strip::{self, Colour};
 
@@ -35,7 +36,44 @@ pub(super) struct Place {
     /// The list's scroll the mouse wheel set (pixels of a 1080-line output); `None`: it follows
     /// the row picked.
     pub(super) scroll: Option<f32>,
+    /// On the row picked: the value chosen with left and right and not applied yet (A applies it,
+    /// B gives it up). In a run of profiles the cursor is on the profile chosen, and this says
+    /// that it is not the one in place.
+    pub(super) pending: Option<usize>,
+    /// The search, while it is open.
+    pub(super) search: Option<Search>,
 }
+
+/// The search over every tab's rows ([`search`]): what was typed, and where the cursor is.
+#[derive(Default)]
+pub(super) struct Search {
+    pub(super) query: String,
+    /// The cursor is in the field or on a quick filter (not among the rows).
+    pub(super) in_field: bool,
+    /// The quick filter the query was taken from.
+    pub(super) chip: Option<usize>,
+    /// The row picked among what was found.
+    row: usize,
+}
+
+/// The quick filters under the search's field (a pad has no letters to type): the message of the
+/// word each one looks for.
+const CHIPS: [&str; 8] = [
+    "t2.search.chip.fps",
+    "t2.search.chip.dlss",
+    "t2.search.chip.shadows",
+    "t2.search.chip.sharpness",
+    "t2.search.chip.display",
+    "t2.search.chip.pad",
+    "t2.search.chip.music",
+    "t2.search.chip.saves",
+];
+
+/// How many rows the search shows at most (the best found).
+const MOST_FOUND: usize = 60;
+
+/// How long what is typed into the search can be.
+const QUERY_MOST: usize = 40;
 
 /// A row of a tab: an option (an index into the state's) or one of the menu's own.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -368,6 +406,267 @@ fn tabs_with(s: &State, runner: bool, observing: bool, profiles: usize) -> Vec<T
     tabs
 }
 
+/// The list the menu shows: the tabs, the one picked, and what the search found when that is
+/// what is listed instead (one section a tab, named for it).
+struct Shown {
+    tabs: Vec<Tab>,
+    tab: usize,
+    found: Option<Tab>,
+}
+
+impl Shown {
+    /// The rows listed: what was found, or the tab picked.
+    fn page(&self) -> &Tab {
+        self.found.as_ref().unwrap_or(&self.tabs[self.tab])
+    }
+}
+
+fn shown(s: &State) -> Shown {
+    let tabs = tabs(s);
+    let tab = s.menu.look.tab.min(tabs.len() - 1);
+    let found = s.menu.look.search.as_ref().and_then(|se| find(s, &tabs, &se.query));
+    Shown { tabs, tab, found }
+}
+
+/// The names a row has besides the one shown: its key in the files, its name in English.
+fn other_names(s: &State, item: Item) -> String {
+    match item {
+        Item::Opt(o) => format!("{} {}", s.opts[o].def.key, s.opts[o].def.label),
+        Item::Runner(i) => super::runner::OPTIONS[i].key.to_owned(),
+        Item::Start(i) => super::extra::STARTS[i].key.to_owned(),
+        Item::Bind(i) => format!("{} key bind", mouse::CONTROLS[i].key),
+        Item::Heap => "nvidia shader heap memory".to_owned(),
+        Item::Text => "text size font".to_owned(),
+        Item::See => "menu opacity transparency".to_owned(),
+        Item::Console => "console xbox series".to_owned(),
+        Item::Export => "export share settings".to_owned(),
+        Item::Import => "import share settings".to_owned(),
+        Item::Restart => "restart".to_owned(),
+        Item::Profile(_) => "profile preset".to_owned(),
+        Item::SaveNow | Item::SaveLast => "save".to_owned(),
+        Item::Offset(_) | Item::PlaceReset | Item::StripItem(_) | Item::StripColour(_) | Item::StripOpacity => "overlay f9 strip panel".to_owned(),
+        Item::MouseKeyboard | Item::ControlsProfile | Item::ControlsReset | Item::StandardFps | Item::KeyboardDriving => "keyboard mouse controls keys".to_owned(),
+    }
+}
+
+/// What the search finds for `query` across `tabs`: the rows as one tab, a section for each tab
+/// that has some (the tab with the best found first, and in each the best first); `None` while
+/// nothing is typed.
+fn find(s: &State, tabs: &[Tab], query: &str) -> Option<Tab> {
+    let query = search::Query::new(query);
+    if query.is_empty() {
+        return None;
+    }
+    let mut hits: Vec<(u32, usize, usize, Item)> = Vec::new();
+    for (place, tab) in tabs.iter().enumerate() {
+        let mut order = 0;
+        for section in &tab.sections {
+            for &item in &section.items {
+                let (name, about, _, _) = help_of(s, Some(&item));
+                let names = format!("{} {}", other_names(s, item), t(section.title));
+                if let Some(rank) = query.rank(&search::Entry::new(&name, &names, &about)) {
+                    hits.push((rank, place, order, item));
+                }
+                order += 1;
+            }
+        }
+    }
+    hits.sort_by_key(|&(rank, place, order, _)| (rank, place, order));
+    hits.truncate(MOST_FOUND);
+    let mut sections: Vec<Section> = Vec::new();
+    for &(_, place, _, item) in &hits {
+        let title = tabs[place].name;
+        match sections.iter_mut().find(|sec| sec.title == title) {
+            Some(sec) => sec.items.push(item),
+            None => sections.push(Section { title, items: vec![item] }),
+        }
+    }
+    Some(Tab { name: "t2.search.results", sections })
+}
+
+/// The row picked in the list shown (`found`: what the search found; else the tab `tab`).
+fn cursor(s: &State, found: bool, tab: usize) -> usize {
+    match &s.menu.look.search {
+        Some(se) if found => se.row,
+        _ => s.menu.look.row.get(tab).copied().unwrap_or(0),
+    }
+}
+
+fn set_cursor(s: &mut State, found: bool, tab: usize, to: usize) {
+    match &mut s.menu.look.search {
+        Some(se) if found => se.row = to,
+        _ => {
+            if let Some(row) = s.menu.look.row.get_mut(tab) {
+                *row = to;
+            }
+        }
+    }
+}
+
+/// A row whose change is dear: it sets many things at once (the keys' layout), asks Windows for
+/// the Administrator's rights (the shader heap), or has the title make its renderer's resources
+/// again (a list of values that takes effect by the frame reset). Left and right only choose a
+/// value there; A, Enter or a click applies it. (The profiles side by side are such a row too:
+/// see [`profile_runs`].)
+fn confirmed(s: &State, item: Item) -> bool {
+    match item {
+        Item::Heap | Item::ControlsProfile => true,
+        Item::Opt(o) => {
+            let opt = &s.opts[o];
+            opt.env.is_none() && matches!(opt.when(s.live), When::Reset) && !opt.def.choices.iter().map(|c| c.text).eq(["off", "on"])
+        }
+        _ => false,
+    }
+}
+
+/// The value a row has in place, as [`values_of`] counts; `None` when it is none of them (the
+/// shader heap at the driver's own size).
+fn in_place(s: &State, item: Item) -> Option<usize> {
+    match item {
+        Item::Heap => {
+            let now = super::extra::asked().or(super::extra::heap().flatten());
+            super::extra::HEAPS.iter().position(|&mb| Some(mb) == now)
+        }
+        _ => values_of(s, &item).map(|(_, now)| now),
+    }
+}
+
+/// Gives the row its value `to` ([`set_to`]); the shader heap is asked of Windows at most once
+/// every few seconds.
+fn apply_value(s: &mut State, item: Item, to: usize) {
+    if item == Item::Heap {
+        if !heap_ask_allowed() {
+            return;
+        }
+        let mb = super::extra::HEAPS[to.min(super::extra::HEAPS.len() - 1)];
+        let now = super::extra::asked().or(super::extra::heap().flatten());
+        if Some(mb) != now {
+            let done = super::extra::set_heap(mb);
+            heap_asked_now();
+            if !done {
+                s.menu.note = Some(t("look.heap.refused").to_owned());
+            }
+        }
+        return;
+    }
+    set_to(s, item, to);
+}
+
+/// Whether the row's value is the player's own, not its default (it shows marked).
+fn changed(s: &State, item: Item) -> bool {
+    match item {
+        Item::Opt(o) => s.opts[o].env.is_none() && s.opts[o].wanted.is_some(),
+        Item::Runner(i) => super::runner::wanted(i) != Ok(0),
+        Item::Start(i) => {
+            let o = &super::extra::STARTS[i];
+            !matches!(o.key, "graphics_preset" | "panel_shown") && !super::extra::fixed(i) && super::extra::current(s, i) != super::extra::default_of(o)
+        }
+        Item::Text => text_size(s).0 != TEXTS[0].0,
+        Item::See => menu::see(s) != menu::SEE_DEFAULT,
+        Item::Console => !menu::console_fixed() && menu::series_s(s),
+        Item::KeyboardDriving => mouse::keyboard_driving_wanted(),
+        Item::ControlsProfile => profile_index() != 0,
+        Item::StripOpacity => strip::opacity() != larp_gpu::overlay::panels::DEFAULT_BG_OPACITY,
+        Item::Offset(axis) => !position::fixed(axis) && position::kept(s, axis) != 0,
+        _ => false,
+    }
+}
+
+/// The profile in place among those of a run (`count` rows from `first`), the first without one.
+fn active_in(s: &State, list: &[Item], first: usize, count: usize) -> usize {
+    (first..first + count)
+        .find(|&r| matches!(list[r], Item::Profile(i) if super::profiles::with(|all| all.get(i).is_some_and(|p| super::profiles::active(s, p)))))
+        .unwrap_or(first)
+}
+
+/// The value chosen and not applied is given up: the row shows the one in place again (in a run
+/// of profiles, the cursor goes back to the profile in place).
+fn drop_pending(s: &mut State, found: bool, tab: usize, list: &[Item]) {
+    if s.menu.look.pending.take().is_none() {
+        return;
+    }
+    let at = cursor(s, found, tab).min(list.len().saturating_sub(1));
+    if let Some((first, count)) = profile_runs(list).into_iter().find(|&(a, n)| (a..a + n).contains(&at)) {
+        let home = active_in(s, list, first, count);
+        set_cursor(s, found, tab, home);
+    }
+}
+
+/// The menu closes: nothing chosen stays waiting, and the search is emptied.
+pub(super) fn leave(s: &mut State) {
+    if s.opts.is_empty() {
+        s.menu.look.pending = None;
+        s.menu.look.search = None;
+        return;
+    }
+    let shown = shown(s);
+    let list = rows(shown.page());
+    drop_pending(s, shown.found.is_some(), shown.tab, &list);
+    s.menu.look.search = None;
+}
+
+/// A key typed into the search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Typed {
+    Letter(char),
+    /// The last letter taken back.
+    Back,
+    /// Everything taken back.
+    Clear,
+}
+
+/// The key `vk` as the search takes it: a letter, a digit, a space, Backspace or Delete.
+pub(super) fn typed_key(vk: u8) -> Option<Typed> {
+    match vk {
+        0x41..=0x5A => Some(Typed::Letter((vk + 0x20) as char)),
+        0x30..=0x39 => Some(Typed::Letter(vk as char)),
+        0x60..=0x69 => Some(Typed::Letter((vk - 0x30) as char)),
+        0x20 => Some(Typed::Letter(' ')),
+        0x08 => Some(Typed::Back),
+        0x2E => Some(Typed::Clear),
+        _ => None,
+    }
+}
+
+/// What a key typed does to the search: it opens if it was not (a letter), the cursor is in its
+/// field, and the rows found are looked for again, the best first.
+pub(super) fn search_typed(s: &mut State, typed: Typed) {
+    if s.opts.is_empty() || (s.menu.look.search.is_none() && !matches!(typed, Typed::Letter(c) if c != ' ')) {
+        return;
+    }
+    let shown = shown(s);
+    let list = rows(shown.page());
+    drop_pending(s, shown.found.is_some(), shown.tab, &list);
+    s.menu.look.choosing = None;
+    s.menu.look.scroll = None;
+    s.menu.note = None;
+    let se = s.menu.look.search.get_or_insert_with(Search::default);
+    match typed {
+        Typed::Letter(c) => {
+            if se.chip.take().is_some() {
+                se.query.clear();
+            }
+            let starts = se.query.is_empty() || se.query.ends_with(' ');
+            if se.query.chars().count() < QUERY_MOST && !(c == ' ' && starts) {
+                se.query.push(c);
+            }
+        }
+        Typed::Back => {
+            if se.chip.take().is_some() {
+                se.query.clear();
+            } else {
+                se.query.pop();
+            }
+        }
+        Typed::Clear => {
+            se.chip = None;
+            se.query.clear();
+        }
+    }
+    se.in_field = true;
+    se.row = 0;
+}
+
 fn rows(tab: &Tab) -> Vec<Item> {
     tab.sections.iter().flat_map(|s| s.items.iter().copied()).collect()
 }
@@ -536,13 +835,19 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     let act = one_direction(act);
     // A press of the keys or the pad: the list follows the row picked again.
     s.menu.look.scroll = None;
-    let tabs = tabs(s);
-    let n = tabs.len();
+    let shown = shown(s);
+    let n = shown.tabs.len();
     s.menu.look.row.resize(n, 0);
-    s.menu.look.tab = s.menu.look.tab.min(n - 1);
-    let tab = s.menu.look.tab;
-    let list = rows(&tabs[tab]);
-    let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
+    s.menu.look.tab = shown.tab;
+    let tab = shown.tab;
+    let found = shown.found.is_some();
+    let list = rows(shown.page());
+    // Leaving the row (another row, another tab, the search, the question) gives up a value
+    // chosen and not applied.
+    if act & (UP | DOWN | PREV_PAGE | NEXT_PAGE | RESET_ALL | SEARCH) != 0 {
+        drop_pending(s, found, tab, &list);
+    }
+    let at = cursor(s, found, tab).min(list.len().saturating_sub(1));
     let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
     let armed_keys = s.menu.note.as_deref() == Some(t("controls.reset.again"));
     s.menu.note = None;
@@ -585,38 +890,102 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             s.menu.look.choosing = None;
             return;
         };
-        // (The keys and the pad no longer open this list: the values are changed with left and right.
-        // Only a left over list is closed or answered here, and up or down never change a value.)
-        if act & LEFT != 0 {
+        // (A click opens this list on a row whose value is chosen then applied; the keys and the
+        // pad do not. The directions and the wheel only move its cursor: nothing changes until a
+        // value is taken.)
+        if act & (LEFT | UP) != 0 {
             s.menu.look.choosing = Some((k + n - 1) % n);
-        } else if act & RIGHT != 0 {
+        } else if act & (RIGHT | DOWN) != 0 {
             s.menu.look.choosing = Some((k + 1) % n);
         } else if act & CONFIRM != 0 {
             s.menu.look.choosing = None;
-            set_to(s, list[at], k);
+            apply_value(s, list[at], k.min(n - 1));
         } else if act & BACK != 0 {
             s.menu.look.choosing = None;
         }
         return;
     }
+    // The search's key: the cursor goes to its field (the search opens if it was not).
+    if act & SEARCH != 0 {
+        let se = s.menu.look.search.get_or_insert_with(Search::default);
+        se.in_field = true;
+        return;
+    }
+    // Back with a value chosen and not applied: the choice is given up, nothing else.
+    if act & BACK != 0 && s.menu.look.pending.is_some() {
+        drop_pending(s, found, tab, &list);
+        return;
+    }
+    if s.menu.look.search.is_some() {
+        if act & BACK != 0 {
+            // Back empties the search: the tab shows again, its cursor where it was.
+            s.menu.look.search = None;
+            return;
+        }
+        if act & RESET_ALL != 0 {
+            // (What was found is no tab: there is nothing to reset as one.)
+            return;
+        }
+        if act & (PREV_PAGE | NEXT_PAGE) != 0 {
+            // The tabs' keys leave the search for the tab before or after (taken below).
+            s.menu.look.search = None;
+        } else if s.menu.look.search.as_ref().is_some_and(|se| se.in_field) {
+            if act & (LEFT | RIGHT) != 0 {
+                // The quick filters, round: each one's word is looked for at once.
+                let count = CHIPS.len();
+                if let Some(se) = s.menu.look.search.as_mut() {
+                    let k = match se.chip {
+                        None if act & RIGHT != 0 => 0,
+                        None => count - 1,
+                        Some(k) if act & RIGHT != 0 => (k + 1) % count,
+                        Some(k) => (k + count - 1) % count,
+                    };
+                    se.chip = Some(k);
+                    se.query = t(CHIPS[k]).to_owned();
+                    se.row = 0;
+                }
+            } else if act & (DOWN | CONFIRM) != 0 && !list.is_empty() {
+                // Into the rows: the first that is not greyed out of what was found (the tab's
+                // own cursor while nothing is typed).
+                let first = disabled_rows(s, list.len()).iter().position(|d| !d).unwrap_or(0);
+                if let Some(se) = s.menu.look.search.as_mut() {
+                    se.in_field = false;
+                    if found {
+                        se.row = first;
+                    }
+                }
+            }
+            return;
+        }
+    }
     if act & (UP | DOWN) != 0 {
         let runs = profile_runs(&list);
         let disabled = disabled_rows(s, list.len());
-        let active = |first: usize, count: usize| {
-            (first..first + count)
-                .find(|&r| matches!(list[r], Item::Profile(i) if super::profiles::with(|all| all.get(i).is_some_and(|p| super::profiles::active(s, p)))))
-                .unwrap_or(first)
-        };
-        s.menu.look.row[tab] = step_row(list.len(), at, act & DOWN != 0, &runs, &disabled, &active);
+        let active = |first: usize, count: usize| active_in(s, &list, first, count);
+        let to = step_row(list.len(), at, act & DOWN != 0, &runs, &disabled, &active);
+        let round = if act & DOWN != 0 { to <= at } else { to >= at };
+        if s.menu.look.search.is_some() && round {
+            // While the search is open the list does not go round: up from its first row is the
+            // search's field, down from its last stays there.
+            if act & UP != 0
+                && let Some(se) = s.menu.look.search.as_mut()
+            {
+                se.in_field = true;
+            }
+        } else {
+            set_cursor(s, found, tab, to);
+        }
     } else if act & (LEFT | RIGHT) != 0 && let Some(run) = profile_runs(&list).into_iter().find(|&(a, n)| (a..a + n).contains(&at)) {
         // The profiles side by side are one control: left and right go to the one before or after
-        // and apply it (no wrap, so a direction held stops at the end).
+        // (no wrap, so a direction held stops at the end) and only choose it. Nothing is applied
+        // until A, Enter or a click; B, or leaving the row, goes back to the one in place.
         let to = if act & LEFT != 0 { at.max(run.0 + 1) - 1 } else { (at + 1).min(run.0 + run.1 - 1) };
         if to != at
             && let Item::Profile(i) = list[to]
         {
-            s.menu.look.row[tab] = to;
-            s.menu.note = Some(super::profiles::apply(s, i));
+            set_cursor(s, found, tab, to);
+            let active = super::profiles::with(|all| all.get(i).is_some_and(|p| super::profiles::active(s, p)));
+            s.menu.look.pending = (!active).then_some(to - run.0);
         }
     } else if act & PREV_PAGE != 0 {
         s.menu.look.tab = (tab + n - 1) % n;
@@ -632,6 +1001,31 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         // On the keyboard, a colour's code is typed (a pad chooses from the palette's list).
         s.menu.typing = Some(strip::Typing { colour: Some(c), digits: String::new() });
         s.menu.note = Some(t("look.strip.typing").to_owned());
+    } else if act & (LEFT | RIGHT | CONFIRM | RESET) != 0
+        && let Some(&item) = list.get(at)
+        && confirmed(s, item)
+        && let Some((n, _)) = values_of(s, &item)
+    {
+        // A row whose change is dear ([`confirmed`]): left and right choose a value (round, like
+        // any row of values), the default key chooses the default, and only A or Enter applies
+        // what is chosen. A direction held never applies anything.
+        let now = in_place(s, item);
+        if act & (LEFT | RIGHT) != 0 {
+            let to = match s.menu.look.pending.or(now) {
+                Some(k) if act & LEFT != 0 => (k + n - 1) % n,
+                Some(k) => (k + 1) % n,
+                None if act & LEFT != 0 => n - 1,
+                None => 0,
+            };
+            s.menu.look.pending = (Some(to) != now).then_some(to);
+        } else if act & RESET != 0 {
+            // (The shader heap has no default to go back to from here.)
+            if item != Item::Heap {
+                s.menu.look.pending = (now != Some(0)).then_some(0);
+            }
+        } else if let Some(to) = s.menu.look.pending.take() {
+            apply_value(s, item, to.min(n - 1));
+        }
     } else if act & CONFIRM != 0
         && act & (LEFT | RIGHT | RESET) == 0
         && let Some(item) = list.get(at)
@@ -673,12 +1067,8 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     menu::apply_control_edit(s, menu::ControlEdit::Enabled(to));
                 }
             }
-            Some(Item::ControlsProfile) => {
-                let n = mouse::Profile::ALL.len();
-                let now = profile_index();
-                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
-                menu::apply_control_edit(s, menu::ControlEdit::Profile(mouse::Profile::ALL[to]));
-            }
+            // (Chosen, then applied: taken above.)
+            Some(Item::ControlsProfile | Item::Heap) => {}
             Some(&Item::Bind(i)) => {
                 if act & CONFIRM != 0 {
                     menu::start_rebind(s, i);
@@ -740,6 +1130,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 // A button: only A (or Enter, or a click) applies it; left and right are the
                 // segmented control's own, taken above.
                 if act & CONFIRM != 0 {
+                    s.menu.look.pending = None;
                     s.menu.note = Some(super::profiles::apply(s, i));
                 }
             }
@@ -769,38 +1160,13 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
                 menu::set_value(s, "text", (to != 0).then_some(TEXTS[to].0));
             }
-            Some(Item::Heap) => {
-                // Left goes to the smaller size, right to the larger (no wrap), A to the other one.
-                // Windows asks for the Administrator's rights each time: a key held down or a
-                // refusal does not ask again for a few seconds.
-                if act & RESET == 0 && heap_ask_allowed() {
-                    let now = super::extra::asked().or(super::extra::heap().flatten());
-                    let (first, last) = (super::extra::HEAPS[0], super::extra::HEAPS[super::extra::HEAPS.len() - 1]);
-                    let to = if act & CONFIRM != 0 {
-                        if now == Some(first) { last } else { first }
-                    } else if back {
-                        first
-                    } else if now.is_none() {
-                        first
-                    } else {
-                        last
-                    };
-                    if Some(to) != now {
-                        let done = super::extra::set_heap(to);
-                        heap_asked_now();
-                        if !done {
-                            s.menu.note = Some(t("look.heap.refused").to_owned());
-                        }
-                    }
-                }
-            }
             Some(&Item::Start(i)) if super::extra::STARTS[i].key == "graphics_preset" => {
+                // It sets several options at once: only A, Enter or a click applies it (or puts
+                // back what it replaced); left, right and the default key change nothing.
                 if act & CONFIRM != 0 {
                     super::extra::toggle_performance_preset(s);
-                } else if act & RIGHT != 0 {
-                    super::extra::apply_performance_preset(s);
-                } else if act & (RESET | LEFT) != 0 {
-                    super::extra::restore_performance_preset(s);
+                } else {
+                    s.menu.note = Some(t("look.preset.performance.confirm").to_owned());
                 }
             }
             Some(&Item::Start(i)) if super::extra::fixed(i) => {
@@ -900,7 +1266,7 @@ pub(super) fn press_act(item: Item, button: super::pointer::Button) -> u32 {
         | Item::StripItem(_) => CONFIRM,
         // The row that shows or hides the whole strip: a left click does, nothing else (a right
         // click on a switch would flip it just the same, and hide it as well).
-        Item::Start(i) if super::extra::STARTS[i].key == "panel_shown" => match button {
+        Item::Start(i) if matches!(super::extra::STARTS[i].key, "panel_shown" | "graphics_preset") => match button {
             Button::Left => CONFIRM,
             Button::Right => 0,
         },
@@ -917,15 +1283,19 @@ pub(super) fn press_act(item: Item, button: super::pointer::Button) -> u32 {
 /// click on a row (the row is in sight).
 pub(super) fn pointer_step(s: &mut State, step: super::pointer::Step) {
     use super::pointer::{Button, Step};
-    let tabs = tabs(s);
-    let n = tabs.len();
+    let shown = shown(s);
+    let n = shown.tabs.len();
     s.menu.look.row.resize(n, 0);
-    s.menu.look.tab = s.menu.look.tab.min(n - 1);
-    let tab = s.menu.look.tab;
-    let list = rows(&tabs[tab]);
-    let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
+    s.menu.look.tab = shown.tab;
+    let tab = shown.tab;
+    let found = shown.found.is_some();
+    let list = rows(shown.page());
+    let at = cursor(s, found, tab).min(list.len().saturating_sub(1));
     match step {
         Step::OpenTab(i) if i < n => {
+            // (A tab opened leaves the search, and gives up a value chosen and not applied.)
+            drop_pending(s, found, tab, &list);
+            s.menu.look.search = None;
             s.menu.look.tab = i;
             s.menu.look.scroll = None;
             s.menu.note = None;
@@ -933,11 +1303,40 @@ pub(super) fn pointer_step(s: &mut State, step: super::pointer::Step) {
         Step::OpenTab(_) => {}
         Step::PickRow(r) => {
             if r < list.len() {
-                s.menu.look.row[tab] = r;
+                drop_pending(s, found, tab, &list);
+                set_cursor(s, found, tab, r);
+                if let Some(se) = s.menu.look.search.as_mut() {
+                    se.in_field = false;
+                }
+            }
+        }
+        Step::Search => {
+            drop_pending(s, found, tab, &list);
+            let se = s.menu.look.search.get_or_insert_with(Search::default);
+            se.in_field = true;
+            se.chip = None;
+            s.menu.look.scroll = None;
+        }
+        Step::Chip(k) => {
+            if k < CHIPS.len() {
+                drop_pending(s, found, tab, &list);
+                let se = s.menu.look.search.get_or_insert_with(Search::default);
+                se.in_field = true;
+                se.chip = Some(k);
+                se.query = t(CHIPS[k]).to_owned();
+                se.row = 0;
+                s.menu.look.scroll = None;
             }
         }
         Step::Press(button) => {
-            if let Some(&item) = list.get(at) {
+            if let Some(&item) = list.get(at).filter(|i| confirmed(s, **i)) {
+                // A row whose value is chosen then applied, shown as a value between arrows: a
+                // left click opens its list, where a click on a value applies it (one gesture,
+                // like a click on a value of a segmented control). The right button does nothing.
+                if button == Button::Left {
+                    s.menu.look.choosing = Some(in_place(s, item).unwrap_or(0));
+                }
+            } else if let Some(&item) = list.get(at) {
                 let act = press_act(item, button);
                 if act != 0 {
                     let kept = s.menu.look.scroll;
@@ -951,16 +1350,21 @@ pub(super) fn pointer_step(s: &mut State, step: super::pointer::Step) {
             let kept = s.menu.look.scroll;
             if let Item::Profile(_) = item {
                 // The profiles are one control, one value each: the value is the profile's row.
+                // A click on a profile chooses it and applies it at once (the click is the
+                // confirmation: it names the value, where left and right only pass over it).
                 if button == Button::Left && matches!(list.get(at + k), Some(Item::Profile(_))) {
-                    s.menu.look.row[tab] = at + k;
+                    set_cursor(s, found, tab, at + k);
                     act_on(s, CONFIRM);
                 }
             } else if button == Button::Left {
                 if let Some((n, _)) = values_of(s, &item)
                     && k < n
                 {
-                    set_to(s, item, k);
+                    s.menu.note = None;
+                    apply_value(s, item, k);
                 }
+            } else if confirmed(s, item) {
+                // (The right button steps back on a plain row; here nothing is stepped through.)
             } else {
                 let act = press_act(item, button);
                 if act != 0 {
@@ -1045,17 +1449,262 @@ fn console_name(series_s: bool) -> &'static str {
     if series_s { "Xbox Series S" } else { "Xbox Series X" }
 }
 
+/// What the row `item` is and does, for its help and for the search: its name, what its help
+/// says, its values (each with whether it is the one in place) and the notes under them.
+fn help_of(s: &State, item: Option<&Item>) -> (String, String, Vec<(String, bool)>, Vec<String>) {
+    let console_words = [console_name(false).to_owned(), console_name(true).to_owned()];
+    match item {
+        Some(Item::MouseKeyboard) => {
+            let mut notes = Vec::new();
+            if mouse::controls_mode() == mouse::ControlsMode::Pad {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&"LARP_CONTROLS"]));
+            }
+            (
+                t("controls.enabled.label").to_owned(),
+                t("controls.enabled.about").to_owned(),
+                vec![(t("menu.choice.off").to_owned(), !mouse::live_enabled()), (t("menu.choice.on").to_owned(), mouse::live_enabled())],
+                notes,
+            )
+        }
+        Some(Item::ControlsProfile) => (
+            t("controls.profile.label").to_owned(),
+            t("controls.profile.about").to_owned(),
+            mouse::Profile::ALL.iter().map(|&p| (profile_name(p), p == mouse::profile())).collect(),
+            vec![larp_core::i18n::format("controls.file", &[&mouse::controls_path().display()])],
+        ),
+        Some(&Item::Bind(i)) => {
+            let meta = &mouse::CONTROLS[i];
+            let default = if meta.default_text == "none" { t("controls.unbound").to_owned() } else { meta.default_text.to_owned() };
+            let notes = vec![
+                larp_core::i18n::format("controls.bind.default", &[&default]),
+                larp_core::i18n::format("controls.file", &[&mouse::controls_path().display()]),
+            ];
+            (control_label(i), control_about(i), Vec::new(), notes)
+        }
+        Some(&Item::StripItem(it)) => {
+            let names: Vec<String> = strip::items().iter().map(|i| t(&format!("look.strip.short.{}", i.name())).to_owned()).collect();
+            let mut notes = vec![larp_core::i18n::format("look.strip.items.order", &[&names.join(" · ")])];
+            if strip::fixed(strip::ITEMS_VAR) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&strip::ITEMS_VAR]));
+            }
+            let about = format!("{} {}", t(&format!("look.strip.item.{}.about", it.name())), t("look.strip.items.about"));
+            (t(&format!("look.strip.item.{}", it.name())).to_owned(), about, Vec::new(), notes)
+        }
+        Some(&Item::StripColour(c)) => {
+            let now = strip::colour(c);
+            let options = c.choices().into_iter().map(|x| (strip::colour_name(x), x == now)).collect();
+            let mut notes = vec![larp_core::i18n::format(
+                "look.strip.code",
+                &[&now.map_or_else(|| t("look.strip.none").to_owned(), larp_gpu::overlay::panels::colour_text)],
+            )];
+            if strip::fixed(c.var()) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&c.var()]));
+            }
+            (t(c.label()).to_owned(), t(c.about()).to_owned(), options, notes)
+        }
+        Some(Item::StripOpacity) => {
+            let mut notes = Vec::new();
+            if strip::fixed(strip::OPACITY_VAR) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&strip::OPACITY_VAR]));
+            }
+            (t("look.strip.opacity.label").to_owned(), t("look.strip.opacity.about").to_owned(), Vec::new(), notes)
+        }
+        Some(&item @ (Item::ControlsReset | Item::StandardFps)) => {
+            let (label, about) = if item == Item::ControlsReset {
+                ("controls.reset.label", "controls.reset.about")
+            } else {
+                ("controls.fps.label", "controls.fps.about")
+            };
+            (t(label).to_owned(), t(about).to_owned(), Vec::new(), Vec::new())
+        }
+        Some(&Item::Profile(i)) => {
+            let notes = super::profiles::with(|list| list.get(i).map(|p| super::profiles::summary(s, p)).unwrap_or_default());
+            let mut lines = vec![t("t2.profile.sets").to_owned()];
+            lines.extend(notes.into_iter().map(|n| format!("\t{n}")));
+            let (name, about) = super::profiles::with(|list| list.get(i).map(|p| (p.label(), p.about())).unwrap_or_default());
+            (name, about, Vec::new(), lines)
+        }
+        Some(Item::SaveNow) => {
+            let notes = if crate::save_assist::takes_input() { Vec::new() } else { vec![t("t2.save.now.off").to_owned()] };
+            (t("t2.save.now.label").to_owned(), t("t2.save.now.about").to_owned(), Vec::new(), notes)
+        }
+        Some(Item::SaveLast) => (t("t2.save.last.label").to_owned(), t("t2.save.last.about").to_owned(), Vec::new(), Vec::new()),
+        Some(&Item::Runner(i)) => {
+            let o = &super::runner::OPTIONS[i];
+            let wanted = super::runner::wanted(i);
+            let options = (0..o.values.len()).map(|j| (o.value_name(j).to_owned(), wanted == Ok(j))).collect();
+            let running = match super::runner::running(i) {
+                Ok(j) => o.value_name(j).to_owned(),
+                Err(raw) => raw,
+            };
+            let notes = vec![
+                format!("{}\t{}", t("t2.badge.next"), larp_core::i18n::format("menu.status.this_run", &[&running])),
+                format!("\t{}", larp_core::i18n::format("t2.runner.file", &[&o.key])),
+            ];
+            (o.label().to_owned(), o.help().to_owned(), options, notes)
+        }
+        Some(Item::Export) => (
+            t("look.share.export.label").to_owned(),
+            larp_core::i18n::format("look.share.export.about", &[&super::share::FILE_NAME]),
+            Vec::new(),
+            vec![t("look.share.effect").to_owned()],
+        ),
+        Some(Item::Import) => (
+            t("look.share.import.label").to_owned(),
+            t("look.share.import.about").to_owned(),
+            Vec::new(),
+            vec![t("look.share.effect").to_owned()],
+        ),
+        Some(Item::Restart) => (
+            t("look.restart.label").to_owned(),
+            t("look.restart.about").to_owned(),
+            Vec::new(),
+            Vec::new(),
+        ),
+        Some(Item::KeyboardDriving) => (
+            t("controls.keyboard_driving.label").to_owned(),
+            t("controls.about.keyboard_driving").to_owned(),
+            vec![
+                (t("menu.choice.off").to_owned(), !mouse::keyboard_driving_wanted()),
+                (t("menu.choice.on").to_owned(), mouse::keyboard_driving_wanted()),
+            ],
+            Vec::new(),
+        ),
+        Some(Item::Text) => (
+            t("look.text.label").to_owned(),
+            t("look.text.about").to_owned(),
+            TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
+            Vec::new(),
+        ),
+        Some(Item::Heap) => {
+            let read = super::extra::heap();
+            let mut notes = vec![t("look.heap.admin").to_owned()];
+            if read.is_none() {
+                notes.push(t("look.heap.unknown").to_owned());
+            }
+            if let Some(a) = super::extra::asked() {
+                notes.push(format!("\t{}", larp_core::i18n::format("look.heap.asked", &[&heap_name(Some(a))])));
+            }
+            (
+                t("look.heap.label").to_owned(),
+                t("look.heap.about").to_owned(),
+                super::extra::HEAPS.iter().map(|&mb| (heap_name(Some(mb)), read == Some(Some(mb)))).collect(),
+                notes,
+            )
+        }
+        Some(&Item::Start(i)) => {
+            let o = &super::extra::STARTS[i];
+            let at = super::extra::current(s, i);
+            let mut notes = if matches!(o.key, "display_mode" | "graphics_preset") || o.key.starts_with("panel_") {
+                Vec::new()
+            } else {
+                vec![t("look.console.next").to_owned()]
+            };
+            if super::extra::fixed(i) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
+            }
+            (
+                t(&format!("look.start.{}.label", o.key)).to_owned(),
+                t(&format!("look.start.{}.about", o.key)).to_owned(),
+                o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), j == at)).collect(),
+                notes,
+            )
+        }
+        Some(&Item::Offset(axis)) => {
+            // How far it goes on this output, once the panel was placed on it.
+            let mut notes: Vec<String> = position::reach_seen(axis)
+                .map(|(least, most)| larp_core::i18n::format("look.offset.range", &[&position::text(least), &position::text(most)]))
+                .into_iter()
+                .collect();
+            if position::fixed(axis) {
+                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&axis.var()]));
+            }
+            (t(axis.label()).to_owned(), t(axis.about()).to_owned(), Vec::new(), notes)
+        }
+        Some(Item::PlaceReset) => (t("look.place.reset.label").to_owned(), t("look.place.reset.about").to_owned(), Vec::new(), Vec::new()),
+        Some(Item::See) => (
+            t("look.see.label").to_owned(),
+            t("look.see.about").to_owned(),
+            menu::SEES.iter().map(|&v| (format!("{v} %"), v == menu::see(s))).collect(),
+            Vec::new(),
+        ),
+        Some(Item::Console) => {
+            let chosen = menu::series_s(s);
+            let running = crate::console::current() == crate::console::Console::SeriesS;
+            let mut notes = vec![t("look.console.next").to_owned()];
+            if menu::console_fixed() {
+                notes.push(t("look.console.cli").to_owned());
+            }
+            notes.push(format!("\t{}", larp_core::i18n::format("menu.status.this_run", &[&console_name(running)])));
+            (
+                t("look.console.label").to_owned(),
+                t("look.console.about").to_owned(),
+                vec![(console_words[0].clone(), !chosen), (console_words[1].clone(), chosen)],
+                notes,
+            )
+        }
+        Some(&Item::Opt(o)) => {
+            let opt = &s.opts[o];
+            // The default named for whose it is: the game's or the layer's.
+            let layer = opt.def.target.layer_default().is_some();
+            let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
+            let shown = opt.display_text(None);
+            let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
+            // "Default (Larp): DLSS ...", the value known after a colon.
+            let detail = shown.strip_prefix(short).map(str::trim).and_then(|d| d.strip_prefix('(')).and_then(|d| d.strip_suffix(')'));
+            let default_text = match detail {
+                Some(d) if !d.is_empty() => format!("{whose}: {d}"),
+                _ => whose.to_owned(),
+            };
+            let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
+            options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
+            let mut notes = Vec::new();
+            if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
+                let (w, h) = output_size(s);
+                notes.push(larp_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
+                if unused(s, opt) {
+                    notes.push(t(if opt.def.key == "scaling_mode" { "look.res.unused_upscaler" } else { "look.res.needs_upscaler" }).to_owned());
+                }
+            }
+            match (&opt.env, opt.def.env) {
+                (Some((text, _)), Some(var)) => notes.push(larp_core::i18n::format("menu.effect.env", &[&var, text])),
+                _ => {
+                    let when = opt.when(s.live);
+                    let soon = matches!(when, When::Now | When::Reset);
+                    let running = if opt.wanted != opt.running && !soon {
+                        larp_core::i18n::format("menu.status.this_run", &[&opt.display_text(opt.running)])
+                    } else {
+                        super::ours_status(opt.def.target)
+                    };
+                    // A line after a tab: plain help under the pink note, in white.
+                    notes.push(format!("{}\t{running}", super::file::when_localized(when)));
+                }
+            }
+            if opt.env.is_none() {
+                // What the first value, the default, is.
+                let key = if opt.def.target.layer_default().is_some() { "look.default.layer" } else { "look.default.title" };
+                notes.push(format!("	{}", t(key)));
+            }
+            if s.manager.is_none() && opt.def.target.in_block() {
+                notes.push(t("menu.status.no_hooks").to_owned());
+            }
+            (menu::setting_label(opt.def).to_owned(), menu::setting_about(opt.def).to_owned(), options, notes)
+        }
+        None => (String::new(), String::new(), Vec::new(), Vec::new()),
+    }
+}
+
 fn view(s: &State) -> View {
-    let tabs = tabs(s);
-    let tab = s.menu.look.tab.min(tabs.len() - 1);
-    let list = rows(&tabs[tab]);
-    let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
+    let shown = shown(s);
+    let page = shown.page();
+    let list = rows(page);
+    let at = cursor(s, shown.found.is_some(), shown.tab).min(list.len().saturating_sub(1));
     let console_words = [console_name(false).to_owned(), console_name(true).to_owned()];
     let mut lines = Vec::new();
     let mut picked = 0;
     let mut n = 0;
     let mut pending_any = false;
-    for section in &tabs[tab].sections {
+    for section in &page.sections {
         lines.push(Line::Heading);
         for item in &section.items {
             if n == at {
@@ -1328,246 +1977,8 @@ fn view(s: &State) -> View {
         }
     }
     // (The row's own name heads its help: [`t2view`] takes it from the row.)
-    let (_, help_text, options, mut notes) = match list.get(at) {
-        Some(Item::MouseKeyboard) => {
-            let mut notes = Vec::new();
-            if mouse::controls_mode() == mouse::ControlsMode::Pad {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&"LARP_CONTROLS"]));
-            }
-            (
-                t("controls.enabled.label").to_owned(),
-                t("controls.enabled.about").to_owned(),
-                vec![(t("menu.choice.off").to_owned(), !mouse::live_enabled()), (t("menu.choice.on").to_owned(), mouse::live_enabled())],
-                notes,
-            )
-        }
-        Some(Item::ControlsProfile) => (
-            t("controls.profile.label").to_owned(),
-            t("controls.profile.about").to_owned(),
-            mouse::Profile::ALL.iter().map(|&p| (profile_name(p), p == mouse::profile())).collect(),
-            vec![larp_core::i18n::format("controls.file", &[&mouse::controls_path().display()])],
-        ),
-        Some(&Item::Bind(i)) => {
-            let meta = &mouse::CONTROLS[i];
-            let default = if meta.default_text == "none" { t("controls.unbound").to_owned() } else { meta.default_text.to_owned() };
-            let notes = vec![
-                larp_core::i18n::format("controls.bind.default", &[&default]),
-                larp_core::i18n::format("controls.file", &[&mouse::controls_path().display()]),
-            ];
-            (control_label(i), control_about(i), Vec::new(), notes)
-        }
-        Some(&Item::StripItem(it)) => {
-            let names: Vec<String> = strip::items().iter().map(|i| t(&format!("look.strip.short.{}", i.name())).to_owned()).collect();
-            let mut notes = vec![larp_core::i18n::format("look.strip.items.order", &[&names.join(" · ")])];
-            if strip::fixed(strip::ITEMS_VAR) {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&strip::ITEMS_VAR]));
-            }
-            let about = format!("{} {}", t(&format!("look.strip.item.{}.about", it.name())), t("look.strip.items.about"));
-            (t(&format!("look.strip.item.{}", it.name())).to_owned(), about, Vec::new(), notes)
-        }
-        Some(&Item::StripColour(c)) => {
-            let now = strip::colour(c);
-            let options = c.choices().into_iter().map(|x| (strip::colour_name(x), x == now)).collect();
-            let mut notes = vec![larp_core::i18n::format(
-                "look.strip.code",
-                &[&now.map_or_else(|| t("look.strip.none").to_owned(), larp_gpu::overlay::panels::colour_text)],
-            )];
-            if strip::fixed(c.var()) {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&c.var()]));
-            }
-            (t(c.label()).to_owned(), t(c.about()).to_owned(), options, notes)
-        }
-        Some(Item::StripOpacity) => {
-            let mut notes = Vec::new();
-            if strip::fixed(strip::OPACITY_VAR) {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&strip::OPACITY_VAR]));
-            }
-            (t("look.strip.opacity.label").to_owned(), t("look.strip.opacity.about").to_owned(), Vec::new(), notes)
-        }
-        Some(&item @ (Item::ControlsReset | Item::StandardFps)) => {
-            let (label, about) = if item == Item::ControlsReset {
-                ("controls.reset.label", "controls.reset.about")
-            } else {
-                ("controls.fps.label", "controls.fps.about")
-            };
-            (t(label).to_owned(), t(about).to_owned(), Vec::new(), Vec::new())
-        }
-        Some(&Item::Profile(i)) => {
-            let notes = super::profiles::with(|list| list.get(i).map(|p| super::profiles::summary(s, p)).unwrap_or_default());
-            let mut lines = vec![t("t2.profile.sets").to_owned()];
-            lines.extend(notes.into_iter().map(|n| format!("\t{n}")));
-            let (name, about) = super::profiles::with(|list| list.get(i).map(|p| (p.label(), p.about())).unwrap_or_default());
-            (name, about, Vec::new(), lines)
-        }
-        Some(Item::SaveNow) => {
-            let notes = if crate::save_assist::takes_input() { Vec::new() } else { vec![t("t2.save.now.off").to_owned()] };
-            (t("t2.save.now.label").to_owned(), t("t2.save.now.about").to_owned(), Vec::new(), notes)
-        }
-        Some(Item::SaveLast) => (t("t2.save.last.label").to_owned(), t("t2.save.last.about").to_owned(), Vec::new(), Vec::new()),
-        Some(&Item::Runner(i)) => {
-            let o = &super::runner::OPTIONS[i];
-            let wanted = super::runner::wanted(i);
-            let options = (0..o.values.len()).map(|j| (o.value_name(j).to_owned(), wanted == Ok(j))).collect();
-            let running = match super::runner::running(i) {
-                Ok(j) => o.value_name(j).to_owned(),
-                Err(raw) => raw,
-            };
-            let notes = vec![
-                format!("{}\t{}", t("t2.badge.next"), larp_core::i18n::format("menu.status.this_run", &[&running])),
-                format!("\t{}", larp_core::i18n::format("t2.runner.file", &[&o.key])),
-            ];
-            (o.label().to_owned(), o.help().to_owned(), options, notes)
-        }
-        Some(Item::Export) => (
-            t("look.share.export.label").to_owned(),
-            larp_core::i18n::format("look.share.export.about", &[&super::share::FILE_NAME]),
-            Vec::new(),
-            vec![t("look.share.effect").to_owned()],
-        ),
-        Some(Item::Import) => (
-            t("look.share.import.label").to_owned(),
-            t("look.share.import.about").to_owned(),
-            Vec::new(),
-            vec![t("look.share.effect").to_owned()],
-        ),
-        Some(Item::Restart) => (
-            t("look.restart.label").to_owned(),
-            t("look.restart.about").to_owned(),
-            Vec::new(),
-            Vec::new(),
-        ),
-        Some(Item::KeyboardDriving) => (
-            t("controls.keyboard_driving.label").to_owned(),
-            t("controls.about.keyboard_driving").to_owned(),
-            vec![
-                (t("menu.choice.off").to_owned(), !mouse::keyboard_driving_wanted()),
-                (t("menu.choice.on").to_owned(), mouse::keyboard_driving_wanted()),
-            ],
-            Vec::new(),
-        ),
-        Some(Item::Text) => (
-            t("look.text.label").to_owned(),
-            t("look.text.about").to_owned(),
-            TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
-            Vec::new(),
-        ),
-        Some(Item::Heap) => {
-            let read = super::extra::heap();
-            let mut notes = vec![t("look.heap.admin").to_owned()];
-            if read.is_none() {
-                notes.push(t("look.heap.unknown").to_owned());
-            }
-            if let Some(a) = super::extra::asked() {
-                notes.push(format!("\t{}", larp_core::i18n::format("look.heap.asked", &[&heap_name(Some(a))])));
-            }
-            (
-                t("look.heap.label").to_owned(),
-                t("look.heap.about").to_owned(),
-                super::extra::HEAPS.iter().map(|&mb| (heap_name(Some(mb)), read == Some(Some(mb)))).collect(),
-                notes,
-            )
-        }
-        Some(&Item::Start(i)) => {
-            let o = &super::extra::STARTS[i];
-            let at = super::extra::current(s, i);
-            let mut notes = if matches!(o.key, "display_mode" | "graphics_preset") || o.key.starts_with("panel_") {
-                Vec::new()
-            } else {
-                vec![t("look.console.next").to_owned()]
-            };
-            if super::extra::fixed(i) {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
-            }
-            (
-                t(&format!("look.start.{}.label", o.key)).to_owned(),
-                t(&format!("look.start.{}.about", o.key)).to_owned(),
-                o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), j == at)).collect(),
-                notes,
-            )
-        }
-        Some(&Item::Offset(axis)) => {
-            // How far it goes on this output, once the panel was placed on it.
-            let mut notes: Vec<String> = position::reach_seen(axis)
-                .map(|(least, most)| larp_core::i18n::format("look.offset.range", &[&position::text(least), &position::text(most)]))
-                .into_iter()
-                .collect();
-            if position::fixed(axis) {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&axis.var()]));
-            }
-            (t(axis.label()).to_owned(), t(axis.about()).to_owned(), Vec::new(), notes)
-        }
-        Some(Item::PlaceReset) => (t("look.place.reset.label").to_owned(), t("look.place.reset.about").to_owned(), Vec::new(), Vec::new()),
-        Some(Item::See) => (
-            t("look.see.label").to_owned(),
-            t("look.see.about").to_owned(),
-            menu::SEES.iter().map(|&v| (format!("{v} %"), v == menu::see(s))).collect(),
-            Vec::new(),
-        ),
-        Some(Item::Console) => {
-            let chosen = menu::series_s(s);
-            let running = crate::console::current() == crate::console::Console::SeriesS;
-            let mut notes = vec![t("look.console.next").to_owned()];
-            if menu::console_fixed() {
-                notes.push(t("look.console.cli").to_owned());
-            }
-            notes.push(format!("\t{}", larp_core::i18n::format("menu.status.this_run", &[&console_name(running)])));
-            (
-                t("look.console.label").to_owned(),
-                t("look.console.about").to_owned(),
-                vec![(console_words[0].clone(), !chosen), (console_words[1].clone(), chosen)],
-                notes,
-            )
-        }
-        Some(&Item::Opt(o)) => {
-            let opt = &s.opts[o];
-            // The default named for whose it is: the game's or the layer's.
-            let layer = opt.def.target.layer_default().is_some();
-            let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
-            let shown = opt.display_text(None);
-            let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
-            // "Default (Larp): DLSS ...", the value known after a colon.
-            let detail = shown.strip_prefix(short).map(str::trim).and_then(|d| d.strip_prefix('(')).and_then(|d| d.strip_suffix(')'));
-            let default_text = match detail {
-                Some(d) if !d.is_empty() => format!("{whose}: {d}"),
-                _ => whose.to_owned(),
-            };
-            let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
-            options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
-            let mut notes = Vec::new();
-            if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
-                let (w, h) = output_size(s);
-                notes.push(larp_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
-                if unused(s, opt) {
-                    notes.push(t(if opt.def.key == "scaling_mode" { "look.res.unused_upscaler" } else { "look.res.needs_upscaler" }).to_owned());
-                }
-            }
-            match (&opt.env, opt.def.env) {
-                (Some((text, _)), Some(var)) => notes.push(larp_core::i18n::format("menu.effect.env", &[&var, text])),
-                _ => {
-                    let when = opt.when(s.live);
-                    let soon = matches!(when, When::Now | When::Reset);
-                    let running = if opt.wanted != opt.running && !soon {
-                        larp_core::i18n::format("menu.status.this_run", &[&opt.display_text(opt.running)])
-                    } else {
-                        super::ours_status(opt.def.target)
-                    };
-                    // A line after a tab: plain help under the pink note, in white.
-                    notes.push(format!("{}\t{running}", super::file::when_localized(when)));
-                }
-            }
-            if opt.env.is_none() {
-                // What the first value, the default, is.
-                let key = if opt.def.target.layer_default().is_some() { "look.default.layer" } else { "look.default.title" };
-                notes.push(format!("	{}", t(key)));
-            }
-            if s.manager.is_none() && opt.def.target.in_block() {
-                notes.push(t("menu.status.no_hooks").to_owned());
-            }
-            (menu::setting_label(opt.def).to_owned(), menu::setting_about(opt.def).to_owned(), options, notes)
-        }
-        None => (String::new(), String::new(), Vec::new(), Vec::new()),
-    };
-    if tabs[tab].name == TAB_ADVANCED {
+    let (_, help_text, options, mut notes) = help_of(s, list.get(at));
+    if page.name == TAB_ADVANCED {
         notes.push(format!("\t{}", t("menu.page_about.untested")));
     }
     let foot_note = match &s.menu.note {
@@ -1726,10 +2137,12 @@ fn places_panel(item: Item) -> bool {
 /// away otherwise.
 pub(super) fn sync_preview(s: &State) {
     let picked = || -> Option<Item> {
-        let tabs = tabs(s);
-        let tab = s.menu.look.tab.min(tabs.len().checked_sub(1)?);
-        let list = rows(&tabs[tab]);
-        let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().checked_sub(1)?);
+        if s.menu.look.search.as_ref().is_some_and(|se| se.in_field) {
+            return None;
+        }
+        let shown = shown(s);
+        let list = rows(shown.page());
+        let at = cursor(s, shown.found.is_some(), shown.tab).min(list.len().checked_sub(1)?);
         list.get(at).copied()
     };
     let wanted = super::menu_open() && !s.opts.is_empty() && picked().is_some_and(places_panel);
@@ -2363,5 +2776,291 @@ mod tests {
         assert_eq!(now(&s), Some(TEXTS.len() - 1), "down moves the cursor only");
         assert_ne!(s.menu.look.row[tab], row);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A state with every option of the settings file at its default, the title running (a
+    /// change takes effect now, or by its frame reset), and no hook to give it to.
+    fn live_state(name: &str) -> (State, std::path::PathBuf) {
+        let (mut s, dir) = scratch_state(name);
+        s.opts = larp_game::settings::SETTINGS
+            .iter()
+            .map(|def| super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+            .collect();
+        s.live = true;
+        s.applied = true;
+        s.menu.open = true;
+        (s, dir)
+    }
+
+    /// Where the row `item` is: its tab and its place among the tab's rows.
+    fn place_of(s: &State, item: impl Fn(&Item) -> bool) -> (usize, usize) {
+        tabs(s).iter().enumerate().find_map(|(t, tab)| rows(tab).iter().position(&item).map(|r| (t, r))).expect("the row")
+    }
+
+    fn opt_named(s: &State, key: &str) -> usize {
+        s.opts.iter().position(|o| o.def.key == key).expect("the option")
+    }
+
+    /// Three profiles side by side, each setting one option the title keeps in its block.
+    const THREE_PROFILES: &str = r#"{"version": 1, "profils": [
+        {"id": "performance", "nom": "Performance", "reglages": {"taa": "0"}},
+        {"id": "equilibre", "nom": "Équilibré", "reglages": {"taa": "1"}},
+        {"id": "qualite", "nom": "Qualité", "reglages": {"taa": "2"}}
+    ]}"#;
+
+    /// The player's complaint: going left and right across the profiles applied each one passed
+    /// over. Now they only choose: nothing changes until A; B, another row or another tab gives
+    /// the choice up; a direction held applies nothing; a click on a profile applies it.
+    #[test]
+    fn left_and_right_only_choose_a_profile_and_a_applies_it() {
+        use super::super::pointer::{Button, Step};
+        super::super::profiles::set_for_test(THREE_PROFILES);
+        let (mut s, dir) = live_state("profiles");
+        let taa = opt_named(&s, "taa");
+        let (tab, first) = place_of(&s, |i| matches!(i, Item::Profile(0)));
+        let count = tabs(&s).len();
+        assert_eq!(profile_runs(&rows(&tabs(&s)[tab])), [(first, 3)], "the three are one control");
+        s.menu.look.tab = tab;
+        s.menu.look.row = vec![0; count];
+        s.menu.look.row[tab] = first;
+        // Right, and right held to the end and past it: the cursor moves, nothing is applied.
+        act_on(&mut s, RIGHT);
+        assert_eq!((s.menu.look.row[tab], s.menu.look.pending), (first + 1, Some(1)));
+        for _ in 0..8 {
+            act_on(&mut s, RIGHT);
+        }
+        assert_eq!((s.menu.look.row[tab], s.menu.look.pending), (first + 2, Some(2)), "it stops at the end");
+        assert_eq!(s.opts[taa].wanted, None, "passing over the profiles applied one");
+        // B gives the choice up and leaves the menu open.
+        act_on(&mut s, BACK);
+        assert_eq!((s.menu.look.row[tab], s.menu.look.pending), (first, None));
+        assert!(s.menu.open, "B closed the menu instead of giving the choice up");
+        assert_eq!(s.opts[taa].wanted, None);
+        // A applies the one chosen.
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.opts[taa].wanted, Some(2), "A applies the profile under the cursor");
+        assert_eq!(s.menu.look.pending, None);
+        // Another row gives a choice up: back on the run, the cursor is on the profile in place.
+        act_on(&mut s, LEFT);
+        assert_eq!(s.menu.look.pending, Some(1));
+        act_on(&mut s, DOWN);
+        assert_eq!(s.menu.look.pending, None);
+        act_on(&mut s, UP);
+        assert_eq!(s.menu.look.row[tab], first + 2, "the cursor comes back on the profile in place");
+        // Another tab too.
+        act_on(&mut s, LEFT);
+        act_on(&mut s, LEFT);
+        assert_eq!(s.menu.look.pending, Some(0));
+        act_on(&mut s, NEXT_PAGE);
+        assert_eq!(s.menu.look.pending, None);
+        act_on(&mut s, PREV_PAGE);
+        assert_eq!((s.menu.look.tab, s.menu.look.row[tab]), (tab, first + 2));
+        assert_eq!(s.opts[taa].wanted, Some(2), "nothing but A applied a profile");
+        // A stick aslant neither moves the choice nor drops it.
+        act_on(&mut s, LEFT);
+        act_on(&mut s, UP | LEFT);
+        assert_eq!(s.menu.look.pending, Some(1));
+        act_on(&mut s, BACK);
+        // A click on a profile is the choice and its confirmation.
+        pointer_step(&mut s, Step::PickRow(first));
+        pointer_step(&mut s, Step::Segment(0, Button::Left));
+        assert_eq!(s.opts[taa].wanted, Some(0), "a click on a profile applies it");
+        assert_eq!(s.menu.look.pending, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A row whose change is dear (a list that takes effect by the title's frame reset): left and
+    /// right choose, round; A applies; B gives up; the default key chooses the default. A plain
+    /// row still changes at once.
+    #[test]
+    fn a_dear_row_is_chosen_then_applied() {
+        use super::super::pointer::{Button, Step};
+        let (mut s, dir) = live_state("dear");
+        let sync = opt_named(&s, "sync_interval");
+        let (tab, row) = place_of(&s, |i| *i == Item::Opt(sync));
+        assert!(confirmed(&s, Item::Opt(sync)), "it takes effect by the frame reset: chosen, then applied");
+        let count = tabs(&s).len();
+        s.menu.look.tab = tab;
+        s.menu.look.row = vec![0; count];
+        s.menu.look.row[tab] = row;
+        let n = values_of(&s, &Item::Opt(sync)).unwrap().0;
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, RIGHT);
+        assert_eq!((s.menu.look.pending, s.opts[sync].wanted), (Some(2), None), "right applied a value");
+        act_on(&mut s, LEFT);
+        act_on(&mut s, LEFT);
+        assert_eq!(s.menu.look.pending, None, "back on the value in place, nothing waits");
+        act_on(&mut s, LEFT);
+        assert_eq!(s.menu.look.pending, Some(n - 1), "round the end");
+        act_on(&mut s, BACK);
+        assert_eq!((s.menu.look.pending, s.opts[sync].wanted), (None, None));
+        assert!(s.menu.open);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.opts[sync].wanted, None, "A with nothing chosen does nothing");
+        act_on(&mut s, RIGHT);
+        act_on(&mut s, CONFIRM);
+        assert_eq!((s.menu.look.pending, s.opts[sync].wanted), (None, Some(0)), "A applies the value chosen");
+        act_on(&mut s, RESET);
+        assert_eq!((s.menu.look.pending, s.opts[sync].wanted), (Some(0), Some(0)), "the default is chosen, not applied");
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.opts[sync].wanted, None);
+        // The mouse: a click on a value applies it; the right button steps through nothing.
+        pointer_step(&mut s, Step::PickRow(row));
+        pointer_step(&mut s, Step::Segment(3, Button::Left));
+        assert_eq!(s.opts[sync].wanted, Some(2));
+        pointer_step(&mut s, Step::Segment(1, Button::Right));
+        assert_eq!((s.menu.look.pending, s.opts[sync].wanted), (None, Some(2)));
+        // Shown as a value between arrows, a click opens its list: a click there applies.
+        pointer_step(&mut s, Step::Press(Button::Left));
+        assert_eq!(s.menu.look.choosing, Some(3));
+        act_on(&mut s, DOWN);
+        assert_eq!((s.menu.look.choosing, s.opts[sync].wanted), (Some(4), Some(2)), "the wheel only moves the list's cursor");
+        pointer_step(&mut s, Step::ChooseOption(1));
+        assert_eq!((s.menu.look.choosing, s.opts[sync].wanted), (None, Some(0)));
+        // A plain row of values (the frame rate limit) changes at once, as before.
+        let rate = opt_named(&s, "frame_rate");
+        assert!(!confirmed(&s, Item::Opt(rate)));
+        let (tab, row) = place_of(&s, |i| *i == Item::Opt(rate));
+        s.menu.look.tab = tab;
+        s.menu.look.row[tab] = row;
+        act_on(&mut s, RIGHT);
+        assert_eq!((s.menu.look.pending, s.opts[rate].wanted), (None, Some(0)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The keys' layout replaces every key at once: left and right only choose it. (A is never
+    /// pressed here: it would write the keys' file.)
+    #[test]
+    fn the_keys_layout_is_chosen_not_applied() {
+        let (mut s, dir) = live_state("layout");
+        let (tab, row) = place_of(&s, |i| *i == Item::ControlsProfile);
+        let count = tabs(&s).len();
+        s.menu.look.tab = tab;
+        s.menu.look.row = vec![0; count];
+        s.menu.look.row[tab] = row;
+        let before = profile_index();
+        for _ in 0..4 {
+            act_on(&mut s, RIGHT);
+            assert_eq!(profile_index(), before, "right applied a layout");
+        }
+        assert!(s.menu.look.pending.is_some());
+        act_on(&mut s, BACK);
+        assert_eq!((s.menu.look.pending, profile_index()), (None, before));
+        assert!(confirmed(&s, Item::Heap) && confirmed(&s, Item::ControlsProfile));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The search: letters open it and are looked for across every tab, whatever the accents, the
+    /// case or a slip; down goes into what was found, up from its first row back to the field;
+    /// Escape empties it and the tab shows again, its cursor where it was.
+    #[test]
+    fn the_search_finds_rows_across_the_tabs() {
+        let (mut s, dir) = live_state("search");
+        let count = tabs(&s).len();
+        s.menu.look.tab = 1.min(count - 1);
+        s.menu.look.row = vec![2; count];
+        let type_in = |s: &mut State, word: &str| {
+            for c in word.chars() {
+                search_typed(s, Typed::Letter(c));
+            }
+        };
+        let found = |s: &State| shown(s).found.map(|tab| (tab.sections.len(), rows(&tab)));
+        assert_eq!(found(&s), None);
+        type_in(&mut s, "shadow");
+        let (sections, by_name) = found(&s).expect("what was found");
+        assert!(sections >= 1 && !by_name.is_empty(), "shadows are found");
+        assert!(by_name.iter().any(|i| matches!(i, Item::Opt(o) if s.opts[*o].def.key.contains("shadow"))));
+        assert!(s.menu.look.search.as_ref().is_some_and(|se| se.in_field));
+        // The French word, with its accent or not, in capitals, or with a slip: the same rows.
+        for word in ["ombres", "OMBRES", "ombers"] {
+            search_typed(&mut s, Typed::Clear);
+            type_in(&mut s, word);
+            assert_eq!(found(&s).map(|f| f.1), Some(by_name.clone()), "{word}");
+        }
+        // A row is found by its key in the files, and by another word for it.
+        for (word, key) in [("fps", "frame_rate"), ("netteté", "upscaler_sharpening"), ("dlss", "upscaler")] {
+            search_typed(&mut s, Typed::Clear);
+            type_in(&mut s, word);
+            let rows = found(&s).expect("found").1;
+            assert!(rows.iter().any(|i| matches!(i, Item::Opt(o) if s.opts[*o].def.key == key)), "{word} finds {key}");
+        }
+        // Down into the rows, down again, up twice: the field again. Nothing goes round.
+        act_on(&mut s, DOWN);
+        assert!(!s.menu.look.search.as_ref().unwrap().in_field);
+        let first = cursor(&s, true, 0);
+        act_on(&mut s, DOWN);
+        act_on(&mut s, UP);
+        assert_eq!(cursor(&s, true, 0), first);
+        act_on(&mut s, UP);
+        assert!(s.menu.look.search.as_ref().unwrap().in_field, "up from the first row is the field");
+        // Backspace takes a letter back; nothing found is an empty list, not the tab.
+        search_typed(&mut s, Typed::Clear);
+        type_in(&mut s, "zzzzqq");
+        assert_eq!(found(&s).map(|f| f.1.len()), Some(0));
+        act_on(&mut s, DOWN);
+        assert!(s.menu.look.search.as_ref().unwrap().in_field, "there is no row to go down to");
+        search_typed(&mut s, Typed::Back);
+        assert_eq!(s.menu.look.search.as_ref().unwrap().query, "zzzzq");
+        // Escape empties the search: the tab and its cursor as they were, the menu still open.
+        act_on(&mut s, BACK);
+        assert!(s.menu.look.search.is_none() && s.menu.open);
+        assert_eq!((s.menu.look.tab, s.menu.look.row[s.menu.look.tab]), (1.min(count - 1), 2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A pad has no letters: the search's key puts the cursor in the field, left and right go
+    /// through the quick filters (each looked for at once), down goes to what was found, where
+    /// left and right change a value as anywhere; B empties the search.
+    #[test]
+    fn a_pad_searches_with_the_quick_filters() {
+        use super::super::pointer::Step;
+        let (mut s, dir) = live_state("chips");
+        let count = tabs(&s).len();
+        s.menu.look.row = vec![0; count];
+        act_on(&mut s, SEARCH);
+        let se = s.menu.look.search.as_ref().expect("open");
+        assert!(se.in_field && se.query.is_empty() && se.chip.is_none());
+        act_on(&mut s, RIGHT);
+        assert_eq!(s.menu.look.search.as_ref().unwrap().chip, Some(0));
+        assert!(shown(&s).found.is_some_and(|tab| !rows(&tab).is_empty()), "the first filter finds rows");
+        act_on(&mut s, LEFT);
+        assert_eq!(s.menu.look.search.as_ref().unwrap().chip, Some(CHIPS.len() - 1), "round");
+        // Every filter finds something, here where the launcher's file is not (fewer rows).
+        for k in 0..CHIPS.len() {
+            pointer_step(&mut s, Step::Chip(k));
+            assert_eq!(s.menu.look.search.as_ref().unwrap().chip, Some(k));
+        }
+        pointer_step(&mut s, Step::Chip(0));
+        act_on(&mut s, DOWN);
+        assert!(!s.menu.look.search.as_ref().unwrap().in_field);
+        // The tab's reset is not offered on what was found, and the tabs' keys leave the search.
+        act_on(&mut s, RESET_ALL);
+        assert!(!s.menu.look.ask_reset);
+        act_on(&mut s, NEXT_PAGE);
+        assert!(s.menu.look.search.is_none());
+        assert_eq!(s.menu.look.tab, 1.min(count - 1));
+        // A letter typed after a filter starts a new word.
+        pointer_step(&mut s, Step::Chip(1));
+        search_typed(&mut s, Typed::Letter('g'));
+        assert_eq!(s.menu.look.search.as_ref().unwrap().query, "g");
+        act_on(&mut s, BACK);
+        assert!(s.menu.look.search.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The keys the search takes as letters.
+    #[test]
+    fn the_search_reads_the_keys_as_letters() {
+        assert_eq!(typed_key(0x41), Some(Typed::Letter('a')));
+        assert_eq!(typed_key(0x5A), Some(Typed::Letter('z')));
+        assert_eq!(typed_key(0x35), Some(Typed::Letter('5')));
+        assert_eq!(typed_key(0x62), Some(Typed::Letter('2')), "the keypad");
+        assert_eq!(typed_key(0x20), Some(Typed::Letter(' ')));
+        assert_eq!(typed_key(0x08), Some(Typed::Back));
+        assert_eq!(typed_key(0x2E), Some(Typed::Clear));
+        assert_eq!(typed_key(0x0D), None, "Enter is no letter");
+        assert_eq!(typed_key(0x26), None);
     }
 }

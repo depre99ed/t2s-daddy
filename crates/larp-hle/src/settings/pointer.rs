@@ -51,6 +51,10 @@ pub(super) enum Step {
     ChooseOption(usize),
     /// A press of the menu's own (`menu::CONFIRM`, `menu::BACK`, `menu::UP`...).
     Act(u32),
+    /// The search's field takes the cursor (the search opens if it was not).
+    Search,
+    /// One of the search's quick filters is looked for.
+    Chip(usize),
 }
 
 /// The pointer's state in the menu.
@@ -82,6 +86,8 @@ pub(super) fn click(mode: Mode, hit: Option<Hit>, button: Button) -> Vec<Step> {
             Hit::Tab(n) => vec![Step::OpenTab(n)],
             Hit::Row(n) => vec![Step::PickRow(n), Step::Press(button)],
             Hit::Segment(n, k) => vec![Step::PickRow(n), Step::Segment(k, button)],
+            Hit::Search if button == Button::Left => vec![Step::Search],
+            Hit::Chip(k) if button == Button::Left => vec![Step::Chip(k)],
             _ => Vec::new(),
         },
     }
@@ -90,7 +96,7 @@ pub(super) fn click(mode: Mode, hit: Option<Hit>, button: Button) -> Vec<Step> {
 /// What the pointer over `hit` lights.
 pub(super) fn hover(mode: Mode, hit: Option<Hit>) -> Option<Hit> {
     match (mode, hit?) {
-        (Mode::Browsing, h @ (Hit::Tab(_) | Hit::Row(_))) => Some(h),
+        (Mode::Browsing, h @ (Hit::Tab(_) | Hit::Row(_) | Hit::Search | Hit::Chip(_))) => Some(h),
         // A value of a segmented control lights its row.
         (Mode::Browsing, Hit::Segment(n, _)) => Some(Hit::Row(n)),
         (Mode::Choosing, h @ (Hit::Option(_) | Hit::Tab(_))) => Some(h),
@@ -217,6 +223,11 @@ mod tests {
         assert_eq!(click(Mode::Browsing, Some(Hit::Row(2)), Button::Left), [Step::PickRow(2), Step::Press(Button::Left)]);
         assert_eq!(click(Mode::Browsing, Some(Hit::Row(2)), Button::Right), [Step::PickRow(2), Step::Press(Button::Right)]);
         assert_eq!(click(Mode::Browsing, Some(Hit::Segment(2, 1)), Button::Left), [Step::PickRow(2), Step::Segment(1, Button::Left)]);
+        assert_eq!(click(Mode::Browsing, Some(Hit::Search), Button::Left), [Step::Search]);
+        assert_eq!(click(Mode::Browsing, Some(Hit::Chip(3)), Button::Left), [Step::Chip(3)]);
+        assert_eq!(click(Mode::Browsing, Some(Hit::Search), Button::Right), [], "the right button leaves the search be");
+        assert_eq!(click(Mode::Asking, Some(Hit::Search), Button::Left), [], "a question over the panel comes first");
+        assert_eq!(hover(Mode::Browsing, Some(Hit::Chip(1))), Some(Hit::Chip(1)));
         assert_eq!(hover(Mode::Browsing, Some(Hit::Segment(2, 1))), Some(Hit::Row(2)));
         for hit in [Some(Hit::Panel), Some(Hit::Yes), Some(Hit::Option(1)), None] {
             assert!(click(Mode::Browsing, hit, Button::Left).is_empty(), "{hit:?}");

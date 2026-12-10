@@ -90,7 +90,8 @@ impl Canvas {
 
     /// What a rounded rectangle covers that the same one moved by `(dx, dy)` does not: a bar along
     /// the edge it is moved away from (`dx` 2: a 2 pixel bar curving round the left side), as an
-    /// inset edge. Used for the picked row's bar and the segmented control's inner shade.
+    /// inset edge (a bar along a side, an inner shade).
+    #[allow(dead_code)]
     pub fn crescent(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, (dx, dy): (f32, f32), color: Rgb, a: f32) {
         let r = r.min((x1 - x0) / 2.0).min((y1 - y0) / 2.0).max(0.0);
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);

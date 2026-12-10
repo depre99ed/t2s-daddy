@@ -3,8 +3,9 @@
 //! output; the painters multiply them by the output's scale.
 //!
 //! What each colour says, and nothing else:
-//! - accent (pink): where the cursor is (the row's bar, the tab shown, the value being chosen) and
-//!   the action under it;
+//! - accent (pink): where the cursor is (the ring round the row, the tab shown, the search's field
+//!   while it is typed into), the value chosen and not applied yet, the action under the cursor, a
+//!   switch that is on, and the small mark of a value changed from its default;
 //! - ok (green): takes effect now, a profile in place, frames gained;
 //! - waiting (amber): takes effect at the next launch, fixed elsewhere, a change waiting;
 //! - error (red): something failed or was refused.
@@ -51,6 +52,8 @@ pub(crate) const CAPTION: Style = Style::new(12.0, Weight::Medium);
 pub(crate) const SMALL: Style = Style::new(13.0, Weight::Regular);
 /// A row's label and value, the help's title.
 pub(crate) const ROW: Style = Style::new(15.0, Weight::Regular);
+/// The label of the row under the cursor.
+pub(crate) const ROW_ON: Style = Style::new(15.0, Weight::Medium);
 pub(crate) const SECTION: Style = Style::new(12.0, Weight::SemiBold);
 pub(crate) const SEGMENT: Style = Style::new(13.0, Weight::Medium);
 pub(crate) const SEGMENT_ON: Style = Style::new(13.0, Weight::SemiBold);
@@ -68,10 +71,10 @@ pub(crate) const SP3: f32 = 12.0;
 pub(crate) const SP4: f32 = 16.0;
 pub(crate) const SP5: f32 = 24.0;
 
-/// Radii: small (chips, rows), medium (cards), pill.
-pub(crate) const R1: f32 = 6.0;
-pub(crate) const R2: f32 = 8.0;
+/// Radii: a card (the help, a question); the controls are pills (half their height).
 pub(crate) const R3: f32 = 12.0;
+/// A row's surface (the cursor, the pointer's hover) and the search's field.
+pub(crate) const R_ROW: f32 = 10.0;
 
 /// Durations: the panel slides in in D2 and out in D1 (ease-out in, ease-in out).
 pub(crate) const D1_MS: u64 = 150;

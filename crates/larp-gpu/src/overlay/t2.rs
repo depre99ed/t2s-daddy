@@ -79,7 +79,16 @@ pub fn lay_over(under: &mut [[u8; 3]], w: u32, picture: &[[u8; 4]], pw: u32, ph:
 /// The menu painted for an output `w` x `h` over [`backdrop`], against the right edge as the
 /// overlay places it, `shown` of it slid in (1: all).
 pub fn menu_preview(view: &menu::MenuView, w: u32, h: u32, shown: f32) -> Option<Vec<[u8; 3]>> {
-    let (pw, ph, px) = menu::paint(view, w, h)?;
+    preview_of(menu::paint(view, w, h)?, w, h, shown)
+}
+
+/// The menu on its way from the view `old` to `new`, `t` of the way there (0 to 1): the cursor's
+/// band or a chip gliding, one list fading into another, over [`backdrop`].
+pub fn menu_preview_between(old: &menu::MenuView, new: &menu::MenuView, w: u32, h: u32, t: f32) -> Option<Vec<[u8; 3]>> {
+    preview_of(menu::paint_between(old, new, w, h, t)?, w, h, 1.0)
+}
+
+fn preview_of((pw, ph, px): (u32, u32, Vec<[u8; 4]>), w: u32, h: u32, shown: f32) -> Option<Vec<[u8; 3]>> {
     let mut out = backdrop(w, h);
     let visible = ((pw as f32 * shown.clamp(0.0, 1.0)).round() as u32).min(pw);
     if visible > 0 {
