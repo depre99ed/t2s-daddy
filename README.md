@@ -7,6 +7,15 @@ Unofficial PC runner, the default runner of T2 Launcher (formerly Leonida Launch
 - Panneau F9 à placer, à dimensionner et à personnaliser (infos, fond, couleurs) · F9 panel you can place, size and customise
 - Sauvegarde au combo LB + RB + croix bas (ou F11) et rappel après 15 min sans sauvegarde · save combo and reminder
 
+## Nouveautés de la 1.2.3-t2.7 · What's new in 1.2.3-t2.7
+
+- **Modèle DLSS « M » par défaut** (il était « K ») : le feuillage est mieux reconstruit. « K » reste disponible (`LARP_DLSS_PRESET=K`, ou le menu F10) et reste un peu plus rapide au banc · **DLSS preset M by default** (it was K): foliage is rebuilt better. K is still available and a little faster on the bench.
+- Compteurs du lancer de rayons placés dans la mémoire de la carte graphique · ray tracing counters now live in card memory. Mesure en cours · measurement in progress.
+- Les lignes d'attente de la carte graphique sont écrites au niveau « info », une toutes les cinq secondes · the GPU wait diagnostics lines are logged at info, one per five seconds.
+- Émulation de `clzero` : une zone mémoire connue répond 65 536 fois (au lieu de 4 096) avant de redemander à Windows (`LARP_CLZERO_REGION_USES`) · `clzero` emulation trusts a known region 65,536 times (was 4,096).
+- Un verrou de chargement de bibliothèques est libéré même si le chargement échoue, ce qui évite de bloquer les suivants (upstream #2198) · the library loader lock is released when a load fails, so it no longer blocks later ones.
+- Essais **coupés par défaut**, pour les curieux : correctif du gel des longues sessions (`LARP_FIX_709`), anisotropie 16x (`LARP_ANISO_16`), part de mémoire annoncée au jeu (`LARP_TITLE_USE_SHARE`) · off-by-default experiments: long-session freeze fix, 16x anisotropy, memory share told to the title. See `docs/environment-variables.md`.
+
 ## Nouveautés de la 1.2.3-t2.6 · What's new in 1.2.3-t2.6
 
 - **Son de voiture sur la musique du dossier `musique`** (`LARP_RADIO_CABIN`, activé par défaut) : dans le véhicule on entend l'habitacle (basses, aigus adoucis, petites réflexions) ; en descendant, la musique s'entend de l'extérieur (portière ouverte, puis fermée, puis qui s'éloigne) avant de s'éteindre en douceur. Le son suit la direction de la caméra · **car sound on the `musique` folder's music** (on by default): the cabin in the vehicle, then heard from outside once you get out, following the camera's direction. Spotify n'est pas concerné · Spotify is not affected.

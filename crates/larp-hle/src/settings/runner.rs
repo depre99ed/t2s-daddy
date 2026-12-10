@@ -41,10 +41,10 @@ pub(super) const OPTIONS: &[RunnerOption] = &[
         experimental: false,
         name: ("Modèle DLSS", "DLSS model"),
         about: (
-            "Modèle d'IA qui agrandit l'image (DLSS, NVIDIA). K par défaut (le plus rapide au banc, même image) ; M (DLSS 4.5) est un peu plus lourd ; J est plus léger ; L vise Ultra performance. Sans effet sans DLSS.",
-            "AI model that upscales the image (DLSS, NVIDIA). K by default (fastest on the bench, same picture); M (DLSS 4.5) is a little heavier; J is lighter; L aims at Ultra Performance. No effect without DLSS.",
+            "Modèle d'IA qui agrandit l'image (DLSS, NVIDIA). M par défaut (DLSS 4.5, meilleure reconstruction du feuillage) ; K est un peu plus rapide au banc ; J est plus léger ; L vise Ultra performance. Sans effet sans DLSS.",
+            "AI model that upscales the image (DLSS, NVIDIA). M by default (DLSS 4.5, foliage is rebuilt better); K is a little faster on the bench; J is lighter; L aims at Ultra Performance. No effect without DLSS.",
         ),
-        values: &[("", "Par défaut (K)", "Default (K)"), ("J", "J", "J"), ("K", "K", "K"), ("L", "L", "L"), ("M", "M", "M")],
+        values: &[("", "Par défaut (M)", "Default (M)"), ("J", "J", "J"), ("K", "K", "K"), ("L", "L", "L"), ("M", "M", "M")],
     },
     RunnerOption {
         key: "LARP_SHARPENING",
