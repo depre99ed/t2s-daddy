@@ -226,6 +226,8 @@ A view declared with `positions` adds to the interface:
   (`crate::rt::POSITION_COUNTS_AT`): per block b (0 to 3) at dword 3b lanes at its position test, 3b + 1 lanes
   with positions, 3b + 2 normals of length 0; at 12 lanes at the facing test, at 13 lanes passing it. The
   diagnostics report prints them per frame.
+  The six replacements that count define `rt_count` as an empty function unless `LARP_RT_COUNTS` is defined when
+  they are compiled (so no atomic is added by default; the counters then read zero in the report).
 
 All three are root UAVs (`RWByteAddressBuffer`), read only but the counters: the pool is written on one list
 and read on others, on both queues, so it stays in unordered access. Root views have no bounds: read an
