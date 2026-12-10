@@ -138,6 +138,27 @@ impl Ring {
         self.skip_to.store(self.write.load(Ordering::Relaxed), Ordering::Release);
     }
 
+    /// Reader, on the XMA decoder thread (`xma.rs`, which never runs together with [`Ring::mix`]):
+    /// the next frame, `None` when there is none. No lock, no allocation.
+    pub(crate) fn pop(&self) -> Option<[f32; 2]> {
+        let read = self.read.load(Ordering::Relaxed).max(self.skip_to.load(Ordering::Acquire));
+        let write = self.write.load(Ordering::Acquire);
+        if read >= write {
+            self.read.store(read, Ordering::Release);
+            return None;
+        }
+        let at = (read & self.mask()) as usize;
+        let frame = [f32::from_bits(self.left[at].load(Ordering::Relaxed)), f32::from_bits(self.right[at].load(Ordering::Relaxed))];
+        self.read.store(read + 1, Ordering::Release);
+        Some(frame)
+    }
+
+    /// The gain the music is to be heard at (0 to 1): the volume and the fades, as the volume
+    /// thread writes them.
+    pub(crate) fn gain_target(&self) -> f32 {
+        f32::from_bits(self.gain.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+
     /// Reader, on the mixer's thread: adds the music to the frame of the group's first two
     /// channels (`right` is `None` for a group of one channel: both sides are mixed down into
     /// it). Both slices are the frame's length. Nothing is allocated and nothing waits.
@@ -221,6 +242,11 @@ pub(crate) fn install(ring: Arc<Ring>) {
     if RING.set(ring).is_err() {
         tracing::warn!("radio music: a second folder player asked to play in the game's mixer; the first stays");
     }
+}
+
+/// The player's ring, once the folder's player runs in the game (`None` before, and with Spotify).
+pub(crate) fn ring() -> Option<&'static Ring> {
+    RING.get().map(|r| &**r)
 }
 
 /// From the mixer's output step, for the radio's group: adds the music to its buffers.

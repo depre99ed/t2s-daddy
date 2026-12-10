@@ -20,6 +20,14 @@
 //!   game's radio has been cut there, so the sound goes through the rest of the game's chain
 //!   (sends, master, final rendering). `0`: the music plays on an output of its own, as before.
 //!   Spotify's sound is never captured: it stays in its app, driven as before.
+//! - **The folder's music as the game's own station** (`LARP_RADIO_MUSIC_XMA`, on by default, folder
+//!   source only; it takes the place of the mixer mix above): the runner decodes the game's
+//!   compressed streams itself (`modules/audio.rs`), so while the mode is on and the player is in a
+//!   vehicle the blocks of the context recognised as the radio's station are overwritten with the
+//!   player's music, resampled to that context's rate and channels (`xma.rs`). The game then
+//!   treats it as its station: cabin, muffling, spatialisation. Its radio group is no longer cut.
+//!   The context is a guess (stereo, long, started with a station change);
+//!   `LARP_RADIO_XMA_CONTEXTS=<ids>` names it by hand. The probe lists the contexts.
 //! - **The volume is constant in a vehicle** (base volume times the fades of 1.2 s in and 0.5 s
 //!   out). `LARP_RADIO_FOLLOW=1` (off by default) ducks the music under the game's own sounds
 //!   (`duck.rs`). The game's radio (mixer group 1) is cut whenever the mode is on.
@@ -48,6 +56,7 @@ mod reconcile;
 mod spotify;
 mod title;
 mod volume;
+mod xma;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -56,6 +65,8 @@ use std::time::{Duration, Instant};
 
 use presence::{GROUPS, Presence, Window};
 use spotify::{Command, Settings, Source, SourceKind};
+
+pub(crate) use xma::{Shape as XmaShape, Swap as XmaSwap};
 
 use crate::modules::gameinput::mouse::parse_vk;
 
@@ -73,6 +84,10 @@ const TAP_MAX: Duration = Duration::from_millis(250);
 const TAP_GAP: Duration = Duration::from_millis(300);
 /// A long press is told once it has lasted this long.
 const LONG_PRESS: Duration = Duration::from_millis(600);
+
+/// LB and RB: in a vehicle they change the game's radio station (the player's word; the weapon
+/// wheel and the shot are not read here).
+const BUMPERS: u32 = 0x400 | 0x800;
 
 /// The pad's buttons by position (the same bits as the title's input reading; SDL's and
 /// XInput's pads alike, L1 / R1 on a PlayStation pad), with the names the probe prints.
@@ -257,6 +272,11 @@ pub(crate) struct Config {
     /// `LARP_RADIO_MUSIC_INGAME`: the folder's music is mixed into the game's radio group (on by
     /// default; `0`: an output of its own).
     pub ingame: bool,
+    /// `LARP_RADIO_MUSIC_XMA`: the folder's music replaces the decoded blocks of the game's radio
+    /// station (on by default; folder source only, in effect once the folder's player runs).
+    pub xma: bool,
+    /// `LARP_RADIO_XMA_CONTEXTS=<ids>`: the contexts that are the station, by hand (empty: guessed).
+    pub xma_contexts: Vec<u32>,
     /// `LARP_RADIO_PROBE=1`.
     pub probe: bool,
     /// `LARP_RADIO_PROBE_AB=1` (with the probe): the music is added for 2 s, then left out for 2 s,
@@ -429,6 +449,8 @@ impl Config {
             duck_db,
             group,
             ingame: !text("LARP_RADIO_MUSIC_INGAME").is_some_and(|v| !flag(Some(&v))),
+            xma: !text("LARP_RADIO_MUSIC_XMA").is_some_and(|v| !flag(Some(&v))),
+            xma_contexts: text("LARP_RADIO_XMA_CONTEXTS").map(|v| xma::parse_contexts(&v)).unwrap_or_default(),
             probe: flag(get("LARP_RADIO_PROBE").as_deref()),
             probe_ab: flag(get("LARP_RADIO_PROBE_AB").as_deref()),
             mode_key: key("LARP_RADIO_MODE_KEY", "F3"),
@@ -463,9 +485,14 @@ pub(crate) fn spotify_on() -> bool {
     CONFIG.get().is_some_and(|c| c.enabled)
 }
 
-/// Whether the folder's music is mixed into group `index` (the radio's) by the mixer's hook.
+/// Whether the folder's music is mixed into group `index` (the radio's) by the mixer's hook (not
+/// when it plays as the game's station, `LARP_RADIO_MUSIC_XMA`).
 pub(crate) fn mixes_music(index: usize) -> bool {
-    CONFIG.get().is_some_and(|c| c.enabled && c.ingame && index == c.group && (!(c.probe && c.probe_ab) || ADDING.load(Ordering::Relaxed)))
+    CONFIG.get().is_some_and(|c| mixes_into(c, index, ADDING.load(Ordering::Relaxed)))
+}
+
+fn mixes_into(c: &Config, index: usize, adding: bool) -> bool {
+    c.enabled && c.ingame && !c.xma && index == c.group && (!(c.probe && c.probe_ab) || adding)
 }
 
 // The probe's view of the mixer's step: the level of each group when the step is entered and
@@ -576,6 +603,39 @@ pub(crate) fn mixer_wanted() -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The game's station (`xma.rs`), as `modules/audio.rs` calls it.
+
+/// Whether the XMA decoder has to tell this module about its contexts (the music replaces the
+/// station, or the probe is on).
+pub(crate) fn xma_tracking() -> bool {
+    CONFIG.get().is_some_and(|c| (c.enabled && c.xma) || c.probe)
+}
+
+/// A context was enabled.
+pub(crate) fn xma_started(shape: XmaShape) {
+    xma::started(shape, probing());
+}
+
+/// A context was disabled, with the audio it made (milliseconds) and its loudest sample.
+pub(crate) fn xma_stopped(id: u32, decoded_ms: u64, peak: i16) {
+    xma::stopped(id, decoded_ms, peak, probing());
+}
+
+/// From the decoder thread: a full block just decoded for context `index` (`rate`, `channels`);
+/// it is rewritten with the player's music when the context is the station and the mode is on.
+/// `true` when it was changed. No lock, no allocation.
+pub(crate) fn xma_swap(index: u32, rate: u32, channels: usize, swap: &mut XmaSwap, block: &mut [i16]) -> bool {
+    xma::swap_block(index, rate, channels, swap, block)
+}
+
+/// From the decoder thread, with the probe on: the loudest sample of a context's block.
+pub(crate) fn xma_level(index: u32, peak: i16) {
+    if probing() {
+        xma::note_level(index, peak);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // The mixer's side: what each group carried, and the silence in the radio's group. These run
 // on the title's mixer thread, once per group and frame, and take no lock.
 
@@ -603,6 +663,13 @@ const RAMP_UP: f32 = 1.0 / 225.0;
 /// plays, is paused for a passing reason or is about to start).
 fn mute_bits(mode: bool, group: usize) -> u64 {
     if mode { 1u64 << group.min(63) } else { 0 }
+}
+
+/// The bits of the groups to silence, as the tick sets them: the old cut of the radio's group,
+/// except when the music plays as the game's own station (`LARP_RADIO_MUSIC_XMA` and the folder's
+/// player runs in the game): then the radio's group carries our music and must not be cut.
+fn mute_for(mode: bool, group: usize, swapping: bool) -> u64 {
+    if swapping { 0 } else { mute_bits(mode, group) }
 }
 
 /// One frame of a group's fade: the new position (1 in, 0 out) and the gain it stands for.
@@ -741,6 +808,8 @@ struct Core {
     /// The pad gestures: mode, next, previous.
     pads: [Presses; 3],
     keys_down: [bool; 3],
+    /// LB or RB was down at the last tick (a station change in a vehicle).
+    bumpers_down: bool,
     notice: Option<(u64, Instant)>,
     /// Why the music last did not play (the reason a start tells when it comes back).
     last_block: &'static str,
@@ -774,6 +843,7 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> R {
         last_tick: None,
         pads: Default::default(),
         keys_down: [false; 3],
+        bumpers_down: false,
         notice: None,
         last_block: "mode off",
         watch: Watch { sounding: 0, since: [None; GROUPS], second: vec![(0.0, 0); GROUPS], second_since: None, last_line: String::new() },
@@ -1128,6 +1198,7 @@ fn probe_tick(core: &mut Core, now: Instant, window: &Window, status: &str, c: &
                 tracing::info!("{line}");
             }
             probe_ab_lines();
+            xma::probe_second();
             tracing::info!(
                 "radio probe: engine {} (g{} {:.0} dB), sidechain {:.0} dB, usual {:.0} dB, duck {:.1} dB, music volume {:.0} % (base {:.0} %)",
                 if c.engine_group.is_none() { "assumed on (no group)" } else if core.engine.on() { "on" } else { "off" },
@@ -1183,13 +1254,16 @@ pub(crate) fn tick() {
     let block = vehicle_block();
     let vehicle = block.is_none();
     let window = take_window();
-    let (want, order, flip, follow, why, engine_flip) = with_core(|core| {
+    let (want, order, flip, follow, why, engine_flip, bumper) = with_core(|core| {
         if let Some((number, _)) = core.notice.filter(|(_, until)| now >= *until) {
             larp_gpu::overlay::t2::notice::hide(number);
             core.notice = None;
         }
         core.vehicle.step(now, vehicle);
         let in_car = core.vehicle.state();
+        let bumpers = HELD.load(Ordering::Relaxed) & BUMPERS != 0;
+        let bumper = in_car && bumpers && !core.bumpers_down;
+        core.bumpers_down = bumpers;
         let flip = if in_car {
             core.presence.step(now, window.peak[c.group], window.frames[c.group])
         } else {
@@ -1208,7 +1282,7 @@ pub(crate) fn tick() {
         let engine_on = c.engine_group.is_none() || core.engine.on();
         MODE_ON.store(core.mode, Ordering::Relaxed);
         // The game's radio is faded out in its group while the mode is on, in or out of a vehicle.
-        MUTE.store(mute_bits(core.mode, c.group), Ordering::Relaxed);
+        MUTE.store(mute_for(core.mode, c.group, c.xma && ingame::ring().is_some()), Ordering::Relaxed);
         // The mode replaces the game's radio: the music plays in a vehicle in play whether that
         // radio is on or off.
         let want = core.mode && in_car && engine_on;
@@ -1246,8 +1320,19 @@ pub(crate) fn tick() {
             "mode off" => "mode on",
             _ => "enter vehicle",
         };
-        (want, order, flip, follow, why, engine_flip)
+        (want, order, flip, follow, why, engine_flip, bumper)
     });
+    if c.xma {
+        // The game's station, when the folder's music takes its place (`xma.rs`).
+        xma::set_active(want);
+        if bumper {
+            xma::event("a bumper was pressed");
+        }
+        if flip == Some(true) {
+            xma::event("the radio group rose");
+        }
+        xma::refresh();
+    }
     if let Some(target) = follow {
         drive::set_follow(target);
     }
@@ -1275,13 +1360,16 @@ pub fn install() {
         return;
     }
     if c.enabled {
-        spotify::start(Settings { volume: c.volume, kind: c.kind, music_dir: c.music_dir.clone(), shuffle: c.shuffle, title: c.title, ingame: c.ingame });
+        // The folder's player keeps a ring for either way into the game: the mixer's hook or the station.
+        spotify::start(Settings { volume: c.volume, kind: c.kind, music_dir: c.music_dir.clone(), shuffle: c.shuffle, title: c.title, ingame: c.ingame || c.xma });
         tracing::info!(
             source = ?c.kind,
             playlist = %c.source.uri(),
             music_dir = %c.music_dir.display(),
             shuffle = c.shuffle,
             ingame = c.ingame,
+            xma = c.xma,
+            xma_contexts = ?c.xma_contexts,
             volume = c.volume,
             group = c.group,
             follow = c.follow,
@@ -1296,8 +1384,11 @@ pub fn install() {
             "radio music: on. In a vehicle, F3 (or two short presses of d-pad down) turns the game's radio into your music and back; F1 / F2 (or R3 pressed twice / once) skip a track"
         );
     }
+    if c.xma && (c.enabled || c.probe) {
+        xma::configure(c.xma_contexts.clone());
+    }
     if c.probe {
-        tracing::info!("radio probe: on (seat, pad, stick and key presses with their durations, the mixer's groups once a second, groups that start and stop)");
+        tracing::info!("radio probe: on (the XMA contexts that start and stop and those running each second, the seat, every pad, stick and key press with its duration, the mixer's groups once a second, groups that start and stop)");
     }
 }
 
@@ -1335,6 +1426,7 @@ mod tests {
         assert!(c.start_on, "the mode is on when the game starts, once the radio mode is asked for");
         assert!(!c.follow, "the volume is constant by default");
         assert!(c.ingame, "the folder's music is mixed into the game by default");
+        assert!(c.xma && c.xma_contexts.is_empty(), "the music replaces the station by default, the context guessed");
         assert!(!c.probe_ab, "the probe's A/B phases are never on by themselves");
         assert_eq!((c.kind, c.source.clone()), (SourceKind::Auto, Source::Liked));
         assert_eq!((c.group, c.volume, c.reference_db), (1, 0.7, None));
@@ -1619,6 +1711,36 @@ mod tests {
             }
             assert!(frames <= 30, "{frames}");
         }
+    }
+
+    #[test]
+    fn the_station_setting_and_the_named_contexts_are_read() {
+        assert!(!Config::read(env(&[("LARP_RADIO_MUSIC_XMA", "0")])).xma);
+        assert!(Config::read(env(&[("LARP_RADIO_MUSIC_XMA", "1")])).xma);
+        let c = Config::read(env(&[("LARP_RADIO_XMA_CONTEXTS", " 4, 9;x ")]));
+        assert_eq!(c.xma_contexts, vec![4, 9]);
+        assert!(Config::read(env(&[("LARP_RADIO_XMA_CONTEXTS", "")])).xma_contexts.is_empty());
+    }
+
+    #[test]
+    fn the_radio_group_is_not_cut_when_the_music_plays_as_the_games_station() {
+        assert_eq!(mute_for(true, 1, true), 0, "the group carries our music: no cut");
+        assert_eq!(mute_for(true, 1, false), 1 << 1, "Spotify, or no ring yet: the old cut");
+        assert_eq!(mute_for(false, 1, false), 0);
+    }
+
+    #[test]
+    fn the_mixers_mix_gives_way_to_the_station() {
+        let mut c = Config::read(env(&[("LARP_RADIO_MUSIC", "1")]));
+        assert!(c.ingame && c.xma, "both are on by default");
+        assert!(!mixes_into(&c, 1, true), "the station wins: the mixer's hook adds nothing");
+        c.xma = false;
+        assert!(mixes_into(&c, 1, true) && !mixes_into(&c, 2, true), "the mixer's mix, in the radio's group only");
+    }
+
+    #[test]
+    fn the_bumpers_are_lb_and_rb() {
+        assert_eq!(BUMPERS, button_bit("LB").unwrap() | button_bit("RB").unwrap());
     }
 
     #[test]

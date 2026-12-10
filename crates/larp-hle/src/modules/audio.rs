@@ -653,6 +653,9 @@ struct Voice {
     /// Samples per channel still to drop (start or loop subframe skips).
     skip: usize,
     ended: bool,
+    /// What the folder's music does to this voice's blocks when it is the game's radio station
+    /// (`radio/xma.rs`); idle for any other voice.
+    swap: crate::radio::XmaSwap,
     trace: Trace,
 }
 
@@ -861,6 +864,7 @@ impl Xma {
             frame_buf: Vec::with_capacity(xma::PACKET_BYTES),
             skip: words.field(1, 24, 3) as usize * xma::SUBFRAME_SAMPLES,
             ended: false,
+            swap: Default::default(),
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -871,6 +875,9 @@ impl Xma {
             },
         });
         slot.state.store(SLOT_ACTIVE, Ordering::Release);
+        if crate::radio::xma_tracking() {
+            crate::radio::xma_started(stream_shape(index, words));
+        }
         drop(voice);
         wake_decoder();
     }
@@ -905,6 +912,10 @@ impl Xma {
             input_bits = words.field(0, 0, 12) * xma::PACKET_BYTES as u32 * 8,
             "XMA voice disabled"
         );
+        if crate::radio::xma_tracking() {
+            let decoded_ms = (t.produced as u64 * 1000) / u64::from(words.rate().max(1));
+            crate::radio::xma_stopped(index, decoded_ms, t.peak);
+        }
     }
 
     /// Moves the title's read block on, which frees output space.
@@ -964,7 +975,7 @@ impl Xma {
                     return false;
                 };
                 active += u32::from(first);
-                let more = step(context, voice, &slot.ring);
+                let more = step(context, voice, &slot.ring, index);
                 let next_state = if voice.ended && voice.pcm.is_empty() {
                     SLOT_DRAINED
                 } else {
@@ -982,9 +993,39 @@ impl Xma {
     }
 }
 
+/// What a context holds as the title enables it, for the radio module's recognition of the
+/// game's station: its format, buffers and what the packet headers count (frames begin in
+/// packets; 512 samples each) in the inputs marked valid.
+fn stream_shape(index: u32, words: ContextWords) -> crate::radio::XmaShape {
+    let packets = [words.field(0, 0, 12), words.field(1, 0, 12)];
+    let valid = words.field(0, 20, 2);
+    let rate = words.rate();
+    let mut frames = 0u64;
+    for (input, word) in [(0usize, 5usize), (1, 6)] {
+        if valid >> input & 1 == 0 || packets[input] == 0 {
+            continue;
+        }
+        if let Some(data) = heap_bytes(words.get(word) & !0x7ff, packets[input] as usize * xma::PACKET_BYTES) {
+            frames += (0..packets[input] as usize).map(|p| xma::packet(data, p).map_or(0, |h| u64::from(h.frames))).sum::<u64>();
+        }
+    }
+    crate::radio::XmaShape {
+        id: index,
+        rate,
+        channels: words.channels(),
+        packets,
+        valid,
+        loops: words.field(0, 12, 8),
+        loop_end: words.field(4, 0, 26) != 0,
+        blocks: words.field(0, 22, 5),
+        address: [words.get(5), words.get(6)],
+        est_ms: frames * xma::FRAME_SAMPLES as u64 * 1000 / u64::from(rate.max(1)),
+    }
+}
+
 /// Decode and publish at most one output block. The mixer can advance its
 /// read position throughout decoding; shared words are read from a snapshot.
-fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>, index: u32) -> bool {
     let mut decoding = DecoderContext::new(context, ring);
     let size = decoding.field(0, 22, 5);
     if size == 0 || decoding.field(1, 31, 1) == 0 {
@@ -1011,20 +1052,24 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
     let (s0, s1) = voice.pcm.as_slices();
     let n0 = take.min(s0.len());
     let n1 = take - n0;
+    // The block as the game decodes it (a short one, at the end of a stream, is padded with
+    // silence). On the stack: nothing is allocated here.
+    let mut block = [0i16; SAMPLES_PER_BLOCK];
+    block[..n0].copy_from_slice(&s0[..n0]);
+    block[n0..n0 + n1].copy_from_slice(&s1[..n1]);
+    // The folder's music takes the place of a full block of the game's radio station
+    // (`radio/xma.rs`), which leaves every other block as it is.
+    if take == SAMPLES_PER_BLOCK {
+        crate::radio::xma_swap(index, decoding.rate(), decoding.channels(), &mut voice.swap, &mut block);
+    }
     let dst = out.as_chunks_mut::<2>().0;
-    let mut peak = voice.trace.peak;
-    for (dst_pair, &sample) in dst[..n0].iter_mut().zip(&s0[..n0]) {
-        peak = peak.max(sample.saturating_abs());
+    let mut block_peak = 0i16;
+    for (dst_pair, &sample) in dst.iter_mut().zip(&block) {
+        block_peak = block_peak.max(sample.saturating_abs());
         *dst_pair = sample.to_le_bytes();
     }
-    for (dst_pair, &sample) in dst[n0..n0 + n1].iter_mut().zip(&s1[..n1]) {
-        peak = peak.max(sample.saturating_abs());
-        *dst_pair = sample.to_le_bytes();
-    }
-    if take < SAMPLES_PER_BLOCK {
-        dst[take..].fill([0, 0]);
-    }
-    voice.trace.peak = peak;
+    crate::radio::xma_level(index, block_peak);
+    voice.trace.peak = voice.trace.peak.max(block_peak);
     voice.pcm.drain(..take);
     voice.trace.produced += SAMPLES_PER_BLOCK / decoding.channels();
     publish(context, size, (write + 1) % size, ring);
@@ -1860,6 +1905,7 @@ mod tests {
             frame_buf: Vec::new(),
             skip: 0,
             ended: true,
+            swap: Default::default(),
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -2212,6 +2258,7 @@ mod tests {
             frame_buf: Vec::new(),
             skip: 0,
             ended: false,
+            swap: Default::default(),
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -2371,6 +2418,7 @@ mod tests {
             frame_buf: Vec::new(),
             skip: 0,
             ended: false,
+            swap: Default::default(),
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -2528,6 +2576,7 @@ mod tests {
             frame_buf: Vec::new(),
             skip: 0,
             ended: true,
+            swap: Default::default(),
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -2538,7 +2587,7 @@ mod tests {
             },
         };
         let ring = Mutex::new(Taken::default());
-        assert!(step(context, &mut voice, &ring));
+        assert!(step(context, &mut voice, &ring, 0));
         assert!(voice.pcm.is_empty());
         assert_eq!(voice.trace.peak, 640);
         // SAFETY: output holds at least one 256-byte block.
